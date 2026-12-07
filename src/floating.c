@@ -342,42 +342,13 @@ bool ice_toggle(const char *name)
     return true;
 }
 
-static pid_t parent_pid(pid_t pid)
-{
-    char path[64], buf[512];
-    snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
-    FILE *f = fopen(path, "r");
-    if (!f)
-        return 0;
-    size_t n = fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
-    buf[n] = '\0';
-    /* The command name is in parentheses and may contain spaces. */
-    char *p = strrchr(buf, ')');
-    int ppid = 0;
-    if (!p || sscanf(p + 1, " %*c %d", &ppid) != 1)
-        return 0;
-    return (pid_t)ppid;
-}
-
-/* Is `pid` the launched process or started by it (shell wrappers fork)? */
-static bool descends_from(pid_t pid, pid_t ancestor)
-{
-    for (int depth = 0; pid > 1 && depth < 6; depth++) {
-        if (pid == ancestor)
-            return true;
-        pid = parent_pid(pid);
-    }
-    return false;
-}
-
 static bool matches(const struct ice_def *d, const struct ice_state *s, const struct client *c)
 {
     if (d->class)
         return (c->class && !strcmp(c->class, d->class)) ||
                (c->instance && !strcmp(c->instance, d->class));
     /* No class given: the window must come from the launched process. */
-    return s->pid > 0 && c->pid > 0 && descends_from(c->pid, s->pid);
+    return s->pid > 0 && c->pid > 0 && spawn_descends_from(c->pid, s->pid);
 }
 
 bool ice_capture(struct client *c)

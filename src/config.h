@@ -6,6 +6,8 @@
 #ifndef DECKWM_CONFIG_H
 #define DECKWM_CONFIG_H
 
+#include "profile.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -110,6 +112,10 @@ struct config {
     /* Locking: `lock idle MINUTES` (0 = never), `lock dpms SECONDS`. */
     int lock_idle_min;
     int lock_dpms_s;
+    /* The startup profile (profile.h) and `boot yes|no`: the check panel
+     * at the first login after a boot, or whenever something fails. */
+    struct profile profile;
+    bool boot;
 
     struct config_var *vars;
     size_t nvars;
@@ -135,6 +141,13 @@ void config_free(struct config *c);
  * ~/.config/deckwm/config, then $XDG_CONFIG_DIRS/deckwm/config.
  * Returns a malloc'd path, or NULL if none exists. */
 char *config_find(void);
+
+/* Where :snapshot writes the profile: $XDG_CONFIG_HOME/deckwm/profile or
+ * ~/.config/deckwm/profile (whether or not it exists). malloc'd. */
+char *config_profile_path(void);
+/* Read a profile file into c, replacing any profile lines the config
+ * had. Errors are recorded like the config's. False if it can't be read. */
+bool config_load_profile(struct config *c, const char *path);
 
 /* Parse "Mod4+Shift+Return" into modifiers and the final key name.
  * Returns false on an unknown modifier. `key` points into `spec`. */

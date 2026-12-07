@@ -75,6 +75,26 @@ bindsym $mod+Escape lock
 # locking before the panel turns off.
 lock idle 10
 lock dpms 60
+
+# Startup profile: apps to start at login and where their windows go.
+# :snapshot writes your current layout to ~/.config/deckwm/profile, which
+# is read after this file (its lines replace any profile lines here):
+#   app web class firefox exec firefox
+#   app term class kitty exec kitty
+#   node 1,1 name main h[ term 50% term ]
+#   node 2,1 name comms h[ web 65% v[ term term ] ]
+#   float 2,1 term 1200,200 600x800     (position on the monitor, size)
+#   scratch term 100,100 800x500
+#   focus 1,1
+# Layouts: h[ ] side by side, v[ ] stacked, t[ ] tabbed, s[ ] stacked tabs.
+# A slot waits this many seconds for its window, then goes away:
+profile timeout 30
+
+# The boot panel shows what came up (display, compositor, sound, power,
+# network, session, lock, tools, profile) at the first login after the
+# machine boots, and at any login where something fails. :diag shows the
+# same live, with frame times and recent warnings.
+boot yes
 # Size: a percentage of the screen or pixels, and how many result rows.
 console width 50%
 console rows 8

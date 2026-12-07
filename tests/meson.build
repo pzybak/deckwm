@@ -18,6 +18,8 @@ unit_tests = {
   'osd' : files('unit/test_osd.c'),
   'notify' : files('unit/test_notify.c'),
   'lockui' : files('unit/test_lockui.c'),
+  'profile' : files('unit/test_profile.c'),
+  'bootui' : files('unit/test_bootui.c'),
 }
 
 lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'
@@ -76,6 +78,7 @@ if get_option('integration_tests') and xvfb.found()
     'laptop',
     'notify',
     'lock',
+    'startup',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,

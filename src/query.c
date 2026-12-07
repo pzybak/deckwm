@@ -1,5 +1,6 @@
 /* Answers IPC requests: JSON dumps of WM state and command execution. */
 #include "query.h"
+#include "boot.h"
 #include "commands.h"
 #include "comp.h"
 #include "deck.h"
@@ -11,6 +12,7 @@
 #include "notifyd.h"
 #include "ipc_proto.h"
 #include "json.h"
+#include "startup.h"
 #include "wm.h"
 
 #include <stdlib.h>
@@ -71,6 +73,7 @@ static void dump_con(struct json_writer *w, const struct con *c)
         jw_key(w, "window"); jw_int(w, cl ? cl->win : 0);
         jw_key(w, "class"); jw_str(w, cl ? cl->class : NULL);
         jw_key(w, "placeholder"); jw_bool(w, !cl);
+        jw_key(w, "waiting"); jw_str(w, c->match ? c->match->app : NULL);
         jw_key(w, "fullscreen"); jw_bool(w, c->fullscreen);
     } else {
         jw_key(w, "layout"); jw_str(w, layout_name(c->layout));
@@ -232,6 +235,10 @@ bool query_handle_ipc(uint32_t type, const char *payload, size_t len,
         notifyd_dump(&w);
         jw_key(&w, "lock");
         lock_dump(&w);
+        jw_key(&w, "boot");
+        boot_dump(&w);
+        jw_key(&w, "profile");
+        startup_dump(&w);
         jw_obj_end(&w);
         break;
     case IPC_GET_VERSION:

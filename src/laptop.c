@@ -22,7 +22,7 @@
 #include <unistd.h>
 #include <xcb/randr.h>
 
-enum kind { K_NONE, K_VOL, K_MIC, K_BRT, K_WIFI, K_DISP };
+enum kind { K_NONE, K_VOL, K_MIC, K_BRT, K_WIFI, K_DISP, K_MSG };
 
 /* struct rfkill_event (linux/rfkill.h), the original 8-byte form. */
 struct rfkill_ev {
@@ -53,6 +53,8 @@ static struct {
     bool port_seen;
     /* The display readout's message. */
     char disp1[96], disp2[96], disp_badge[16];
+    /* A message from elsewhere in deckwm (laptop_osd_message). */
+    char msg_tag[16], msg1[160], msg2[160], msg_badge[32];
     struct rect rect;           /* where it was last drawn */
 } L = { .rfkill_fd = -1 };
 
@@ -260,6 +262,12 @@ static void describe(struct osd_view *v)
         }
         break;
     }
+    case K_MSG:
+        v->tag = L.msg_tag;
+        snprintf(L.line1, sizeof L.line1, "%s", L.msg1);
+        snprintf(L.line2, sizeof L.line2, "%s", L.msg2);
+        snprintf(L.badge, sizeof L.badge, "%s", L.msg_badge);
+        break;
     case K_DISP:
     case K_NONE:
         v->tag = "DISP";
@@ -305,6 +313,16 @@ static void show(enum kind k)
 bool laptop_osd_visible(void)
 {
     return L.visible;
+}
+
+void laptop_osd_message(const char *tag, const char *line1, const char *line2,
+                        const char *badge)
+{
+    snprintf(L.msg_tag, sizeof L.msg_tag, "%s", tag);
+    snprintf(L.msg1, sizeof L.msg1, "%s", line1 ? line1 : "");
+    snprintf(L.msg2, sizeof L.msg2, "%s", line2 ? line2 : "");
+    snprintf(L.msg_badge, sizeof L.msg_badge, "%s", badge ? badge : "");
+    show(K_MSG);
 }
 
 static int measure(void *ctx, const char *s)
@@ -599,7 +617,8 @@ void laptop_fini(void)
 
 void laptop_dump(struct json_writer *w)
 {
-    static const char *const kinds[] = { NULL, "volume", "mic", "brightness", "wifi", "display" };
+    static const char *const kinds[] = { NULL, "volume", "mic", "brightness", "wifi", "display",
+                                         "message" };
     jw_obj_begin(w);
     jw_key(w, "visible"); jw_bool(w, L.visible);
     jw_key(w, "kind"); jw_str(w, L.visible ? kinds[L.kind] : NULL);

@@ -520,6 +520,18 @@ static void parse_line(struct parse_ctx *p, const char *raw)
     }
 
     char *line = substitute(c, s);
+    /* Profile lines have their own syntax (layouts can be long). */
+    char first[16];
+    size_t fl = strcspn(line, " \t");
+    snprintf(first, sizeof first, "%.*s", (int)(fl < sizeof first ? fl : sizeof first - 1),
+             line);
+    if (fl < sizeof first && profile_is_directive(first)) {
+        char perr[256];
+        if (!profile_parse_line(&c->profile, line, perr, sizeof perr))
+            add_error(p, "%s", perr);
+        free(line);
+        return;
+    }
     struct words w;
     const char *err = NULL;
     if (!words_split(line, (size_t)-1, &w, &err)) {
@@ -674,6 +686,11 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             add_error(p, "usage: console width 10-100%% | console width 200-10000px | "
                          "console rows 1-50");
         }
+    } else if (!strcmp(d, "boot")) {
+        if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
+            add_error(p, "boot takes yes or no");
+        else
+            c->boot = !strcmp(w.v[1], "yes");
     } else if (!strcmp(d, "focus_follows_mouse")) {
         if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
             add_error(p, "focus_follows_mouse takes yes or no");
@@ -796,6 +813,8 @@ static struct config *config_new(void)
     c->notify_timeout_ms = 5000;
     c->lock_idle_min = 10;
     c->lock_dpms_s = 60;
+    profile_init(&c->profile);
+    c->boot = true;
     c->font_size = 9;
     /* The agreed default bar: grid, Wi-Fi, battery, volume, clock. */
     c->bar.side = BAR_TOP;
@@ -881,10 +900,38 @@ void config_free(struct config *c)
     for (size_t i = 0; i < c->bar.ntray_original; i++)
         free(c->bar.tray_original[i]);
     free(c->bar.tray_original);
+    profile_free(&c->profile);
     free(c->font);
     free(c->theme);
     free(c->path);
     free(c);
+}
+
+bool config_load_profile(struct config *c, const char *path)
+{
+    /* The config's `profile timeout` stays unless the file sets one. */
+    int timeout = c->profile.timeout_s;
+    profile_free(&c->profile);
+    c->profile.timeout_s = timeout;
+    struct parse_ctx p = { .cfg = c, .file = path };
+    bool ok = parse_file(&p, path);
+    free_seen(&p);
+    return ok;
+}
+
+char *config_profile_path(void)
+{
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char *p = NULL;
+    if (xdg && *xdg) {
+        if (asprintf(&p, "%s/deckwm/profile", xdg) < 0)
+            p = NULL;
+    } else if (home && *home) {
+        if (asprintf(&p, "%s/.config/deckwm/profile", home) < 0)
+            p = NULL;
+    }
+    return p;
 }
 
 static char *try_path(const char *base, const char *suffix)

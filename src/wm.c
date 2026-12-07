@@ -1,5 +1,6 @@
 #include "wm.h"
 #include "atoms.h"
+#include "boot.h"
 #include "buf.h"
 #include "commands.h"
 #include "comp.h"
@@ -14,6 +15,7 @@
 #include "notifyd.h"
 #include "restart.h"
 #include "spawn.h"
+#include "startup.h"
 #include "bar.h"
 #include "text.h"
 #include "tray.h"
@@ -1133,9 +1135,9 @@ static void on_button_press(const xcb_button_press_event_t *ev)
     wm.last_time = ev->time;
     if (notifyd_button(ev))
         return;
-    if (deck_is_open() || gridmap_is_open()) {
-        if (!deck_button(ev))
-            gridmap_button(ev);
+    if (deck_is_open() || gridmap_is_open() || boot_diag_open()) {
+        if (!deck_button(ev) && !gridmap_button(ev))
+            boot_button(ev);
         xcb_allow_events(wm.conn, XCB_ALLOW_ASYNC_POINTER, ev->time);
         return;
     }
@@ -1164,9 +1166,9 @@ static void on_key(const xcb_key_press_event_t *ev, bool release)
 {
     wm.last_time = ev->time;
     /* An open console or map has the keyboard to itself. */
-    if (deck_is_open() || gridmap_is_open()) {
-        if (!release && !deck_key(ev))
-            gridmap_key(ev);
+    if (deck_is_open() || gridmap_is_open() || boot_diag_open()) {
+        if (!release && !deck_key(ev) && !gridmap_key(ev))
+            boot_key(ev);
         return;
     }
     const char *cmd = keys_match(wm.config, ev->detail, ev->state, release);
@@ -1274,6 +1276,13 @@ struct config *wm_load_config(const char *path)
     free(found);
     if (!cfg)
         return NULL;
+    /* The startup profile written by :snapshot, if there is one. */
+    char *profile = config_profile_path();
+    if (profile && access(profile, R_OK) == 0) {
+        log_info("loading profile %s", profile);
+        config_load_profile(cfg, profile);
+    }
+    free(profile);
     for (size_t i = 0; i < cfg->nerrors; i++)
         log_warn("%s:%d: %s", cfg->errors[i].file, cfg->errors[i].line,
                  cfg->errors[i].msg);
@@ -1312,9 +1321,12 @@ void wm_reload(void)
 
 void wm_run_autostart(bool restarted)
 {
-    if (!restarted)
+    if (!restarted) {
         run_execs(wm.config->exec, wm.config->nexec);
+        startup_apply();
+    }
     run_execs(wm.config->exec_always, wm.config->nexec_always);
+    boot_start(restarted);
 }
 
 /* ---------- setup ---------- */
@@ -1524,6 +1536,8 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
 
 void wm_fini(void)
 {
+    boot_fini();
+    startup_fini();
     lock_fini();
     notifyd_fini();
     laptop_fini();
