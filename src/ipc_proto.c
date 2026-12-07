@@ -13,6 +13,7 @@ static const char *const type_names[IPC_TYPE_COUNT] = {
     [IPC_GET_STATUS] = "get_status",
     [IPC_GET_VERSION] = "get_version",
     [IPC_GET_DIAG] = "get_diag",
+    [IPC_DMENU] = "dmenu",
 };
 
 const char *ipc_type_name(uint32_t type)

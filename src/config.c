@@ -616,6 +616,21 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             c->effects_battery = (int)v;
         else
             c->animation_ms = (int)v;
+    } else if (!strcmp(d, "console")) {
+        /* console width 50% | console width 900px | console rows 8 */
+        char *end = NULL;
+        long v = w.n == 3 ? strtol(w.v[2], &end, 10) : -1;
+        if (w.n == 3 && !strcmp(w.v[1], "width") && end && end != w.v[2] &&
+            ((!strcmp(end, "%") && v >= 10 && v <= 100) ||
+             ((!strcmp(end, "px") || !*end) && v >= 200 && v <= 10000))) {
+            c->console_w = (int)v;
+            c->console_w_pct = *end == '%';
+        } else if (w.n == 3 && !strcmp(w.v[1], "rows") && end && !*end && v >= 1 && v <= 50) {
+            c->console_rows = (int)v;
+        } else {
+            add_error(p, "usage: console width 10-100%% | console width 200-10000px | "
+                         "console rows 1-50");
+        }
     } else if (!strcmp(d, "focus_follows_mouse")) {
         if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
             add_error(p, "focus_follows_mouse takes yes or no");
@@ -729,6 +744,9 @@ static struct config *config_new(void)
     c->effects = true;
     c->effects_battery = 20;
     c->animation_ms = 150;
+    c->console_w = 50;
+    c->console_w_pct = true;
+    c->console_rows = 8;
     c->font_size = 9;
     /* The agreed default bar: grid, Wi-Fi, battery, volume, clock. */
     c->bar.side = BAR_TOP;

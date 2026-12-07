@@ -20,6 +20,8 @@
 struct ipc_client {
     struct list link;
     int fd;
+    uint64_t id;
+    bool deferred;          /* a request is waiting for ipc_reply_later() */
     struct buf in, out;
 };
 
@@ -29,7 +31,19 @@ static struct {
     char path[108];
     ipc_handler handler;
     struct list clients;
+    uint64_t next_id, current;
+    void (*gone)(uint64_t id);
 } ipc = { .listen_fd = -1 };
+
+uint64_t ipc_current_client(void)
+{
+    return ipc.current;
+}
+
+void ipc_set_gone_hook(void (*hook)(uint64_t client))
+{
+    ipc.gone = hook;
+}
 
 const char *ipc_path(void)
 {
@@ -38,6 +52,8 @@ const char *ipc_path(void)
 
 static void client_close(struct ipc_client *c)
 {
+    if (c->deferred && ipc.gone)
+        ipc.gone(c->id);
     loop_remove_fd(ipc.loop, c->fd);
     close(c->fd);
     list_remove(&c->link);
@@ -62,7 +78,7 @@ static void queue_reply(struct ipc_client *c, uint32_t type, const struct buf *p
 /* Returns false if the client must be dropped. */
 static bool process_input(struct ipc_client *c)
 {
-    for (;;) {
+    while (!c->deferred) {
         uint32_t len, type;
         switch (ipc_read_header((const uint8_t *)c->in.data, c->in.len, &len, &type)) {
         case IPC_PARSE_SHORT:
@@ -88,15 +104,40 @@ static bool process_input(struct ipc_client *c)
         buf_consume(&c->in, IPC_HEADER_SIZE + (size_t)len);
 
         struct buf reply = BUF_INIT;
-        if (type >= IPC_TYPE_COUNT)
+        bool now = true;
+        if (type >= IPC_TYPE_COUNT) {
             buf_puts(&reply, "{\"success\":false,\"error\":\"unknown message type\"}");
-        else
-            ipc.handler(type, payload, len, &reply);
+        } else {
+            ipc.current = c->id;
+            now = ipc.handler(type, payload, len, &reply);
+            ipc.current = 0;
+        }
         free(payload);
-        queue_reply(c, type, &reply);
+        if (now)
+            queue_reply(c, type, &reply);
+        else
+            c->deferred = true;
         buf_free(&reply);
         if (c->out.oom || c->out.len > MAX_PENDING_OUT)
             return false;
+    }
+    return true;
+}
+
+static bool flush_output(struct ipc_client *c);
+
+void ipc_reply_later(uint64_t id, uint32_t type, const struct buf *reply)
+{
+    struct ipc_client *c;
+    list_for_each(c, &ipc.clients, link) {
+        if (c->id != id || !c->deferred)
+            continue;
+        c->deferred = false;
+        queue_reply(c, type, reply);
+        /* Requests that queued up behind this one. */
+        if (!process_input(c) || !flush_output(c))
+            client_close(c);
+        return;
     }
 }
 
@@ -135,7 +176,12 @@ static void client_ready(void *data, int fd, short revents)
             if (n == 0) {
                 /* Peer closed its write side; still answer what we have. */
                 bool ok = process_input(c) && flush_output(c);
-                (void)ok;
+                /* A deferred request still gets its answer: the peer
+                 * may only have shut down writing (as deckwm-msg does). */
+                if (ok && c->deferred) {
+                    loop_set_fd_events(ipc.loop, c->fd, 0);
+                    return;
+                }
                 client_close(c);
                 return;
             }
@@ -174,6 +220,7 @@ static void listen_ready(void *data, int fd, short revents)
             continue;
         }
         c->fd = cfd;
+        c->id = ++ipc.next_id;
         list_append(&ipc.clients, &c->link);
         if (loop_add_fd(ipc.loop, cfd, POLLIN, client_ready, c) < 0) {
             list_remove(&c->link);

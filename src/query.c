@@ -2,7 +2,9 @@
 #include "query.h"
 #include "commands.h"
 #include "comp.h"
+#include "deck.h"
 #include "floating.h"
+#include "ipc.h"
 #include "ipc_proto.h"
 #include "json.h"
 #include "wm.h"
@@ -155,12 +157,23 @@ static void run_command(const char *cmd, struct json_writer *w)
     free(err);
 }
 
-void query_handle_ipc(uint32_t type, const char *payload, size_t len,
+bool query_handle_ipc(uint32_t type, const char *payload, size_t len,
                       struct buf *reply)
 {
     struct json_writer w;
     jw_init(&w, reply);
     switch (type) {
+    case IPC_DMENU: {
+        char *err = NULL;
+        if (deck_dmenu(ipc_current_client(), payload, len, &err))
+            return false; /* answered when the user picks */
+        jw_obj_begin(&w);
+        jw_key(&w, "success"); jw_bool(&w, false);
+        jw_key(&w, "error"); jw_str(&w, err ? err : "dmenu failed");
+        jw_obj_end(&w);
+        free(err);
+        break;
+    }
     case IPC_COMMAND:
         run_command(payload, &w);
         break;
@@ -205,6 +218,8 @@ void query_handle_ipc(uint32_t type, const char *payload, size_t len,
         jw_obj_begin(&w);
         jw_key(&w, "compositor");
         comp_dump(&w);
+        jw_key(&w, "console");
+        deck_dump(&w);
         jw_obj_end(&w);
         break;
     case IPC_GET_VERSION:
@@ -222,4 +237,5 @@ void query_handle_ipc(uint32_t type, const char *payload, size_t len,
         jw_obj_end(&w);
         break;
     }
+    return true;
 }

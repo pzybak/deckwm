@@ -6,8 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <stdbool.h>
+
 /* ipc_handler implementation for the WM. */
-void query_handle_ipc(uint32_t type, const char *payload, size_t len,
+bool query_handle_ipc(uint32_t type, const char *payload, size_t len,
                       struct buf *reply);
 
 #endif

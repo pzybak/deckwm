@@ -1,11 +1,23 @@
 #!/bin/sh
 # Start the user's terminal: $TERMINAL first, then common terminals.
-# Arguments are passed through (e.g. deckwm-terminal -e htop).
-for t in "$TERMINAL" kitty alacritty wezterm st urxvt xterm; do
+#   deckwm-terminal              a shell
+#   deckwm-terminal -e CMD ARGS  run CMD ARGS in it
+# Terminals disagree on how to run a program (-e, a bare command, or
+# "start --"); this translates -e for each, so callers only use -e.
+for t in "$TERMINAL" kitty alacritty wezterm foot st urxvt xterm; do
     [ -n "$t" ] || continue
-    if command -v "$t" >/dev/null 2>&1; then
-        exec "$t" "$@"
+    command -v "$t" >/dev/null 2>&1 || continue
+    if [ "${1:-}" = -e ]; then
+        shift
+        case $(basename "$t") in
+            kitty) exec "$t" "$@" ;;
+            wezterm) exec "$t" start -- "$@" ;;
+            foot) exec "$t" "$@" ;;
+            gnome-terminal|kgx) exec "$t" -- "$@" ;;
+            *) exec "$t" -e "$@" ;;
+        esac
     fi
+    exec "$t" "$@"
 done
 echo "deckwm-terminal: no terminal found; set \$TERMINAL" >&2
 exit 1

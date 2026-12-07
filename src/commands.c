@@ -1,6 +1,7 @@
 #include "commands.h"
 #include "buf.h"
 #include "comp.h"
+#include "deck.h"
 #include "floating.h"
 #include "log.h"
 #include "restart.h"
@@ -539,6 +540,22 @@ static bool c_ice(struct cmd_ctx *ctx, const struct words *w)
     return true;
 }
 
+static bool c_console(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *arg = w->n > 1 ? w->v[1] : "apps";
+    enum deck_start how = !strcmp(arg, "apps") ? DECK_APPS
+                        : !strcmp(arg, "command") ? DECK_COMMAND
+                        : !strcmp(arg, "shell") ? DECK_SHELL : (enum deck_start)-1;
+    if ((int)how < 0)
+        return cmd_fail(ctx, "console takes apps, command or shell");
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    if (!deck_toggle(how, &err))
+        return cmd_fail(ctx, "%s", err);
+    return true;
+}
+
 static bool c_effects(struct cmd_ctx *ctx, const struct words *w)
 {
     const char *arg = w->n > 1 ? w->v[1] : "toggle";
@@ -554,6 +571,7 @@ static bool c_effects(struct cmd_ctx *ctx, const struct words *w)
 }
 
 const struct cmd_def cmd_table[] = {
+    { "console", 0, 1, c_console, "console [apps|command|shell]" },
     { "effects", 0, 1, c_effects, "effects [toggle|on|off]" },
     { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
     { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
