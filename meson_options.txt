@@ -1,0 +1,2 @@
+option('integration_tests', type : 'boolean', value : true,
+  description : 'Run integration tests under Xvfb (needs Xvfb installed)')

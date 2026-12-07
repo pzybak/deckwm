@@ -1,0 +1,2 @@
+# Shell scripts and sources must keep LF endings so they run inside Linux.
+* text=auto eol=lf
