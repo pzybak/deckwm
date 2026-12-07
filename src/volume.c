@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <pulse/pulseaudio.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,8 @@ static struct {
     void *cb_data;
     pthread_mutex_t lock;       /* guards `state` */
     struct volume_state state;
+    char where[256];            /* sink and port last seen */
+    bool ready;                 /* context is READY (mainloop thread's view) */
     char server[256];
 } v = { .efd = -1, .lock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -59,10 +62,20 @@ static void sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *data)
     if (eol || !i)
         return;
     pthread_mutex_lock(&v.lock);
+    /* A different output (or port: speakers to headphones) counts as a
+     * switch, but not the first one seen after connecting. */
+    char where[256];
+    snprintf(where, sizeof where, "%s/%s", i->name,
+             i->active_port && i->active_port->name ? i->active_port->name : "");
+    if (v.state.known && strcmp(where, v.where))
+        v.state.port_changes++;
+    snprintf(v.where, sizeof v.where, "%s", where);
     v.state.known = true;
     v.state.percent = percent(&i->volume);
     v.state.muted = i->mute;
     snprintf(v.state.sink, sizeof v.state.sink, "%s", i->description ? i->description : i->name);
+    snprintf(v.state.port, sizeof v.state.port, "%s",
+             i->active_port && i->active_port->description ? i->active_port->description : "");
     pthread_mutex_unlock(&v.lock);
     notify();
 }
@@ -74,6 +87,7 @@ static void source_cb(pa_context *c, const pa_source_info *i, int eol, void *dat
     pthread_mutex_lock(&v.lock);
     v.state.mic_known = true;
     v.state.mic_muted = i->mute;
+    snprintf(v.state.mic, sizeof v.state.mic, "%s", i->description ? i->description : i->name);
     pthread_mutex_unlock(&v.lock);
     notify();
 }
@@ -136,6 +150,7 @@ static void state_cb(pa_context *c, void *data)
     switch (pa_context_get_state(c)) {
     case PA_CONTEXT_READY:
         log_info("volume: connected to the sound server");
+        v.ready = true;
         set_connected(true);
         pa_context_set_subscribe_callback(c, subscribe_cb, NULL);
         pa_operation_unref(pa_context_subscribe(
@@ -147,6 +162,7 @@ static void state_cb(pa_context *c, void *data)
     case PA_CONTEXT_TERMINATED:
         if (v.state.connected)
             log_info("volume: lost the sound server; retrying");
+        v.ready = false;
         set_connected(false);
         schedule_retry();
         break;
@@ -236,6 +252,88 @@ void volume_fini(void)
         v.efd = -1;
     }
     memset(&v.state, 0, sizeof v.state);
+}
+
+/* ---------- changing things ---------- */
+
+static void step_cb(pa_context *c, const pa_sink_info *i, int eol, void *data)
+{
+    if (eol || !i)
+        return;
+    int delta = (int)(intptr_t)data;
+    pa_cvolume cv = i->volume;
+    /* Work in whole percent steps of the loudest channel, so balance is
+     * kept and 5% presses land on 5, 10, 15... */
+    int now = (int)((pa_cvolume_max(&cv) * 100 + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM);
+    int want = now + delta;
+    if (delta > 0)
+        want = (now / delta + 1) * delta;
+    else if (delta < 0)
+        want = ((now + -delta - 1) / -delta - 1) * -delta;
+    if (want < 0)
+        want = 0;
+    if (want > VOLUME_MAX_PERCENT)
+        want = VOLUME_MAX_PERCENT;
+    pa_volume_t target = (pa_volume_t)((uint64_t)want * PA_VOLUME_NORM / 100);
+    if (!pa_cvolume_scale(&cv, target))
+        return;
+    pa_operation *op = pa_context_set_sink_volume_by_index(c, i->index, &cv, NULL, NULL);
+    if (op)
+        pa_operation_unref(op);
+}
+
+static bool run_locked(bool (*fn)(void *), void *arg)
+{
+    if (!v.ml)
+        return false;
+    pa_threaded_mainloop_lock(v.ml);
+    bool ok = v.ctx && v.ready && fn(arg);
+    pa_threaded_mainloop_unlock(v.ml);
+    return ok;
+}
+
+static bool do_step(void *arg)
+{
+    pa_operation *op = pa_context_get_sink_info_by_name(v.ctx, "@DEFAULT_SINK@", step_cb, arg);
+    if (op)
+        pa_operation_unref(op);
+    return op != NULL;
+}
+
+static bool do_mute(void *arg)
+{
+    pa_operation *op;
+    if (arg) {
+        bool m;
+        pthread_mutex_lock(&v.lock);
+        m = v.state.mic_muted;
+        pthread_mutex_unlock(&v.lock);
+        op = pa_context_set_source_mute_by_name(v.ctx, "@DEFAULT_SOURCE@", !m, NULL, NULL);
+    } else {
+        bool m;
+        pthread_mutex_lock(&v.lock);
+        m = v.state.muted;
+        pthread_mutex_unlock(&v.lock);
+        op = pa_context_set_sink_mute_by_name(v.ctx, "@DEFAULT_SINK@", !m, NULL, NULL);
+    }
+    if (op)
+        pa_operation_unref(op);
+    return op != NULL;
+}
+
+bool volume_step(int delta)
+{
+    return delta && run_locked(do_step, (void *)(intptr_t)delta);
+}
+
+bool volume_toggle_mute(void)
+{
+    return run_locked(do_mute, NULL);
+}
+
+bool volume_toggle_mic(void)
+{
+    return run_locked(do_mute, (void *)1);
 }
 
 void volume_get(struct volume_state *out)

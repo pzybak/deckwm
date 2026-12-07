@@ -5,6 +5,7 @@
 #include "deco.h"
 #include "fx.h"
 #include "gridmap.h"
+#include "laptop.h"
 #include "json.h"
 #include "text.h"
 #include "tray.h"
@@ -776,7 +777,7 @@ static xcb_window_t bypass_candidate(void)
     struct cwin *w;
     /* The console is drawn by us, so it needs compositing even over
      * a fullscreen game or video. */
-    if (deck_is_open() || gridmap_is_open())
+    if (deck_is_open() || gridmap_is_open() || laptop_osd_visible())
         return XCB_NONE;
     list_for_each_reverse(w, &comp.stack, link) {
         if (!w->mapped || w->input_only)
@@ -1214,14 +1215,22 @@ static void draw_overlay(void)
     const struct deco *d = deck_ops(&f, &r, &clip);
     if (!d)
         d = gridmap_ops(&f, &r, &clip);
-    if (!d || !f)
+    /* The laptop-key readout, over everything else. */
+    struct font *of = NULL;
+    const struct deco *od = laptop_osd_ops(&of);
+    if (!d || !f) {
+        if (od && of)
+            draw_ops(od, of);
         return;
+    }
     double e = comp.ov_start > 0 ? fx_ease(anim_t(comp.ov_start)) : 1;
     comp.shift_y = (float)(-(r.y + r.h - clip.y) * (1 - e));
     scissor(clip);
     draw_ops(d, f);
     glDisable(GL_SCISSOR_TEST);
     comp.shift_y = 0;
+    if (od && of)
+        draw_ops(od, of);
 }
 
 void comp_overlay_opened(void)

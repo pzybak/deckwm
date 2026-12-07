@@ -4,6 +4,7 @@
 #include "deck.h"
 #include "floating.h"
 #include "gridmap.h"
+#include "laptop.h"
 #include "log.h"
 #include "restart.h"
 #include "spawn.h"
@@ -572,6 +573,82 @@ static bool c_console(struct cmd_ctx *ctx, const struct words *w)
     return true;
 }
 
+/* An optional step in percent after up/down (default 5). */
+static bool step_arg(struct cmd_ctx *ctx, const struct words *w, int *step)
+{
+    *step = 5;
+    if (w->n < 3)
+        return true;
+    char *end;
+    long v = strtol(w->v[2], &end, 10);
+    if ((*end && strcmp(end, "%")) || v < 1 || v > 100)
+        return cmd_fail(ctx, "the step is a percentage 1-100");
+    *step = (int)v;
+    return true;
+}
+
+static bool c_volume(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *what = w->v[1];
+    bool updown = !strcmp(what, "up") || !strcmp(what, "down");
+    if (!updown && strcmp(what, "mute") && strcmp(what, "mic-mute"))
+        return cmd_fail(ctx, "volume takes up, down, mute or mic-mute");
+    if (!updown && w->n > 2)
+        return cmd_fail(ctx, "volume %s takes no step", what);
+    int step;
+    if (!step_arg(ctx, w, &step))
+        return false;
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    return laptop_volume(what, step, &err) || cmd_fail(ctx, "%s", err);
+}
+
+static bool c_brightness(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *what = w->v[1];
+    if (strcmp(what, "up") && strcmp(what, "down"))
+        return cmd_fail(ctx, "brightness takes up or down");
+    int step;
+    if (!step_arg(ctx, w, &step))
+        return false;
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    return laptop_brightness(!strcmp(what, "up") ? step : -step, &err) ||
+           cmd_fail(ctx, "%s", err);
+}
+
+static bool c_wifi(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (strcmp(w->v[1], "toggle"))
+        return cmd_fail(ctx, "usage: wifi toggle");
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    return laptop_wifi_toggle(&err) || cmd_fail(ctx, "%s", err);
+}
+
+static bool c_display(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    return laptop_display(&err) || cmd_fail(ctx, "%s", err);
+}
+
+static bool c_osd(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *what = w->v[1];
+    if (strcmp(what, "volume") && strcmp(what, "mic") && strcmp(what, "brightness") &&
+        strcmp(what, "wifi"))
+        return cmd_fail(ctx, "osd shows volume, mic, brightness or wifi");
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    return laptop_show(what, &err) || cmd_fail(ctx, "%s", err);
+}
+
 static bool c_map(struct cmd_ctx *ctx, const struct words *w)
 {
     bool window = w->n > 1 && !strcmp(w->v[1], "window");
@@ -603,6 +680,11 @@ const struct cmd_def cmd_table[] = {
     { "console", 0, 1, c_console, "console [apps|command|shell]" },
     { "effects", 0, 1, c_effects, "effects [toggle|on|off]" },
     { "map", 0, 1, c_map, "map [window]" },
+    { "volume", 1, 2, c_volume, "volume up|down [N] | mute | mic-mute" },
+    { "brightness", 1, 2, c_brightness, "brightness up|down [N]" },
+    { "wifi", 1, 1, c_wifi, "wifi toggle" },
+    { "display", 0, 0, c_display, "display" },
+    { "osd", 1, 1, c_osd, "osd volume|mic|brightness|wifi" },
     { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
     { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
     { "ice", 1, 1, c_ice, "ice NAME" },

@@ -23,6 +23,12 @@ bool deck_toggle(enum deck_start how, const char **err);
 bool deck_open_text(const char *initial, const char **err);
 void deck_close(void);
 
+/* Let the user pick one of deckwm's own choices (like the display
+ * layouts). cb gets the chosen value; nothing if cancelled. */
+bool deck_pick(const char *prompt, const char *const *labels, const char *const *notes,
+               const char *const *values, size_t n, void (*cb)(const char *value),
+               const char **err);
+
 /* Keyboard and pointer for an overlay (console or grid map). */
 bool overlay_grab(void);
 void overlay_ungrab(void);

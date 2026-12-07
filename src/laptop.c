@@ -1,0 +1,625 @@
+#include "laptop.h"
+#include "config.h"
+#include "comp.h"
+#include "deck.h"
+#include "desktop.h"
+#include "json.h"
+#include "log.h"
+#include "loop.h"
+#include "osd.h"
+#include "spawn.h"
+#include "text.h"
+#include "volume.h"
+#include "wm.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <xcb/randr.h>
+
+enum kind { K_NONE, K_VOL, K_MIC, K_BRT, K_WIFI, K_DISP };
+
+/* struct rfkill_event (linux/rfkill.h), the original 8-byte form. */
+struct rfkill_ev {
+    uint32_t idx;
+    uint8_t type, op, soft, hard;
+};
+enum { RFKILL_TYPE_WLAN = 1 };
+enum { RFKILL_OP_ADD = 0, RFKILL_OP_DEL = 1, RFKILL_OP_CHANGE = 2, RFKILL_OP_CHANGE_ALL = 3 };
+
+#define MAX_RADIOS 8
+
+static struct {
+    enum kind kind;
+    bool visible;
+    char line1[160], line2[160], value[32], badge[32];
+    struct loop_timer *hide, *poll;
+    struct deco ops;
+    char root[256];
+    /* Backlight. */
+    char bl_dev[64];
+    int bl_pct;
+    /* Wi-Fi radios from /dev/rfkill. */
+    int rfkill_fd;
+    struct { uint32_t idx; bool soft, hard; } radio[MAX_RADIOS];
+    int nradio;
+    /* Sound output switches already seen. */
+    unsigned port_changes;
+    bool port_seen;
+    /* The display readout's message. */
+    char disp1[96], disp2[96], disp_badge[16];
+    struct rect rect;           /* where it was last drawn */
+} L = { .rfkill_fd = -1 };
+
+/* ---------- backlight ---------- */
+
+static bool read_int(const char *path, long *out)
+{
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+    bool ok = fscanf(f, "%ld", out) == 1;
+    fclose(f);
+    return ok;
+}
+
+/* The kernel's advice: firmware interfaces first, then platform, then raw. */
+static void find_backlight(void)
+{
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s/sys/class/backlight", L.root);
+    DIR *d = opendir(dir);
+    L.bl_dev[0] = '\0';
+    int best = 99;
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] == '.')
+            continue;
+        char p[1024], type[32] = "";
+        snprintf(p, sizeof p, "%s/%s/type", dir, e->d_name);
+        FILE *f = fopen(p, "r");
+        if (f) {
+            if (!fgets(type, sizeof type, f))
+                type[0] = '\0';
+            fclose(f);
+        }
+        int rank = !strncmp(type, "firmware", 8) ? 0 : !strncmp(type, "platform", 8) ? 1 : 2;
+        if (rank < best || (rank == best && strcmp(e->d_name, L.bl_dev) < 0)) {
+            best = rank;
+            snprintf(L.bl_dev, sizeof L.bl_dev, "%s", e->d_name);
+        }
+    }
+    if (d)
+        closedir(d);
+}
+
+static bool read_backlight(void)
+{
+    if (!L.bl_dev[0])
+        find_backlight();
+    if (!L.bl_dev[0])
+        return false;
+    char p[1024];
+    long cur, max;
+    snprintf(p, sizeof p, "%s/sys/class/backlight/%s/brightness", L.root, L.bl_dev);
+    bool ok = read_int(p, &cur);
+    snprintf(p, sizeof p, "%s/sys/class/backlight/%s/max_brightness", L.root, L.bl_dev);
+    ok = read_int(p, &max) && ok && max > 0;
+    if (ok)
+        L.bl_pct = (int)((cur * 100 + max / 2) / max);
+    return ok;
+}
+
+/* ---------- Wi-Fi radio ---------- */
+
+static int radio_find(uint32_t idx)
+{
+    for (int i = 0; i < L.nradio; i++)
+        if (L.radio[i].idx == idx)
+            return i;
+    return -1;
+}
+
+static void show(enum kind k);
+
+static void rfkill_ready(void *data, int fd, short revents)
+{
+    struct rfkill_ev ev;
+    bool changed = false;
+    for (;;) {
+        ssize_t n = read(fd, &ev, sizeof ev);
+        if (n < (ssize_t)sizeof ev)
+            break;
+        if (ev.type != RFKILL_TYPE_WLAN && ev.op != RFKILL_OP_CHANGE_ALL)
+            continue;
+        int i = radio_find(ev.idx);
+        if (ev.op == RFKILL_OP_DEL) {
+            if (i >= 0)
+                L.radio[i] = L.radio[--L.nradio];
+            continue;
+        }
+        if (i < 0) {
+            if (L.nradio == MAX_RADIOS)
+                continue;
+            i = L.nradio++;
+            L.radio[i].idx = ev.idx;
+        }
+        bool was = L.radio[i].soft || L.radio[i].hard;
+        L.radio[i].soft = ev.soft;
+        L.radio[i].hard = ev.hard;
+        /* Devices listed at startup (ADD) are only noted. */
+        if (ev.op != RFKILL_OP_ADD && was != (ev.soft || ev.hard))
+            changed = true;
+    }
+    if (changed)
+        show(K_WIFI);
+}
+
+static bool wifi_blocked(bool *hard)
+{
+    bool all = L.nradio > 0;
+    *hard = false;
+    for (int i = 0; i < L.nradio; i++) {
+        all = all && (L.radio[i].soft || L.radio[i].hard);
+        *hard = *hard || L.radio[i].hard;
+    }
+    return all;
+}
+
+/* ---------- the readout ---------- */
+
+static void upper(char *s)
+{
+    for (; *s; s++)
+        if (*s >= 'a' && *s <= 'z')
+            *s = (char)(*s - 32);
+}
+
+/* Fill the text for the current readout from the live state. */
+static void describe(struct osd_view *v)
+{
+    const char *sep = wm.theme ? wm.theme->separator : " | ";
+    L.line1[0] = L.line2[0] = L.value[0] = L.badge[0] = '\0';
+    *v = (struct osd_view){ .line1 = L.line1, .line2 = L.line2, .value = L.value,
+                            .badge = L.badge };
+    struct volume_state s;
+    switch (L.kind) {
+    case K_VOL:
+        v->tag = "VOL";
+        volume_get(&s);
+        if (!s.connected || !s.known) {
+            snprintf(L.line1, sizeof L.line1, "no sound server");
+            snprintf(L.line2, sizeof L.line2, "is PipeWire or PulseAudio running?");
+            break;
+        }
+        {
+            char port[64];
+            snprintf(port, sizeof port, "%s", *s.port ? s.port : "output");
+            upper(port);
+            snprintf(L.line1, sizeof L.line1, "%s%s%s", port, sep, s.sink);
+        }
+        v->max = VOLUME_MAX_PERCENT;
+        v->level = s.percent;
+        v->dark = s.muted;
+        if (s.muted)
+            snprintf(L.badge, sizeof L.badge, "MUTED");
+        else
+            snprintf(L.value, sizeof L.value, "%d%%%s", s.percent,
+                     s.percent >= VOLUME_MAX_PERCENT ? " max" : "");
+        break;
+    case K_MIC:
+        v->tag = "MIC";
+        volume_get(&s);
+        if (!s.connected || !s.mic_known) {
+            snprintf(L.line1, sizeof L.line1, "no microphone");
+            break;
+        }
+        snprintf(L.line1, sizeof L.line1, "%s", s.mic);
+        if (s.mic_muted) {
+            snprintf(L.badge, sizeof L.badge, "MIC OFF");
+            snprintf(L.line2, sizeof L.line2, "apps can't hear you");
+        } else {
+            snprintf(L.value, sizeof L.value, "ON");
+            snprintf(L.line2, sizeof L.line2, "apps can hear you");
+        }
+        break;
+    case K_BRT:
+        v->tag = "BRT";
+        if (!read_backlight()) {
+            snprintf(L.line1, sizeof L.line1, "no backlight");
+            snprintf(L.line2, sizeof L.line2, "nothing in /sys/class/backlight");
+            break;
+        }
+        snprintf(L.line1, sizeof L.line1, "PANEL%s%s", sep, L.bl_dev);
+        v->max = 100;
+        v->level = L.bl_pct;
+        snprintf(L.value, sizeof L.value, "%d%%", L.bl_pct);
+        break;
+    case K_WIFI: {
+        v->tag = "WI-FI";
+        bool hard;
+        snprintf(L.line1, sizeof L.line1, "radio");
+        if (!L.nradio) {
+            snprintf(L.line2, sizeof L.line2, "no Wi-Fi radio found");
+        } else if (wifi_blocked(&hard)) {
+            snprintf(L.badge, sizeof L.badge, "OFF");
+            snprintf(L.line2, sizeof L.line2, "%s",
+                     hard ? "blocked by the hardware switch" : "off: no networks");
+        } else {
+            snprintf(L.value, sizeof L.value, "ON");
+            const struct wifi *wf = &wm.status.wifi;
+            if (wf->connected && *wf->ssid)
+                snprintf(L.line2, sizeof L.line2, "connected to %s", wf->ssid);
+            else
+                snprintf(L.line2, sizeof L.line2, "looking for networks");
+        }
+        break;
+    }
+    case K_DISP:
+    case K_NONE:
+        v->tag = "DISP";
+        snprintf(L.line1, sizeof L.line1, "%s", L.disp1);
+        snprintf(L.line2, sizeof L.line2, "%s", L.disp2);
+        if (L.disp_badge[0])
+            snprintf(L.badge, sizeof L.badge, "%s", L.disp_badge);
+        break;
+    }
+}
+
+static void hide_cb(void *data)
+{
+    L.visible = false;
+    loop_timer_arm(L.poll, 0, 0);
+    comp_schedule();
+}
+
+/* While shown, re-read what isn't pushed to us (backlight, Wi-Fi). */
+static void poll_cb(void *data)
+{
+    comp_schedule();
+}
+
+static void show(enum kind k)
+{
+    if (!comp_active())
+        return;
+    if (!L.hide)
+        L.hide = loop_timer_create(wm.loop, hide_cb, NULL);
+    if (!L.poll)
+        L.poll = loop_timer_create(wm.loop, poll_cb, NULL);
+    L.kind = k;
+    L.visible = true;
+    int ms = wm.config ? wm.config->osd_timeout_ms : 1500;
+    if (L.hide)
+        loop_timer_arm(L.hide, (uint64_t)ms, 0);
+    if (L.poll && (k == K_BRT || k == K_WIFI))
+        loop_timer_arm(L.poll, 50, 50);
+    comp_schedule();
+}
+
+bool laptop_osd_visible(void)
+{
+    return L.visible;
+}
+
+static int measure(void *ctx, const char *s)
+{
+    return text_width(ctx, s);
+}
+
+const struct deco *laptop_osd_ops(struct font **font)
+{
+    struct output *o = wm.focus_out;
+    if (!L.visible || !o || !o->font || !wm.theme)
+        return NULL;
+    struct osd_metrics m = { .pad = o->pad > 2 ? o->pad : 2, .ascent = font_ascent(o->font),
+                             .line = font_height(o->font),
+                             .border = o->deco.border > 0 ? o->deco.border : 1 };
+    struct osd_view v;
+    describe(&v);
+    int w, h;
+    osd_size(&m, &v, measure, o->font, &w, &h);
+    struct rect a = o->workarea;
+    if (w > a.w)
+        w = a.w;
+    int gap = 3 * (wm.lp.gap > 0 ? wm.lp.gap : 8);
+    int pos = wm.config ? wm.config->osd_position : OSD_BOTTOM;
+    int y = pos == OSD_TOP ? a.y + gap : pos == OSD_CENTER ? a.y + (a.h - h) / 2
+                                                            : a.y + a.h - h - gap;
+    struct rect r = { a.x + (a.w - w) / 2, y, w, h };
+    L.rect = r;
+    osd_build(&L.ops, wm.theme, &m, r, &v, measure, o->font);
+    *font = o->font;
+    return &L.ops;
+}
+
+/* ---------- commands ---------- */
+
+bool laptop_volume(const char *what, int step, const char **err)
+{
+    bool ok;
+    enum kind k = K_VOL;
+    if (!strcmp(what, "up"))
+        ok = volume_step(step);
+    else if (!strcmp(what, "down"))
+        ok = volume_step(-step);
+    else if (!strcmp(what, "mute"))
+        ok = volume_toggle_mute();
+    else if (!strcmp(what, "mic-mute")) {
+        ok = volume_toggle_mic();
+        k = K_MIC;
+    } else {
+        *err = "volume takes up, down, mute or mic-mute";
+        return false;
+    }
+    if (!ok)
+        log_debug("volume: no sound server to change");
+    /* The readout follows the server's answer as it arrives. */
+    show(k);
+    return true;
+}
+
+bool laptop_brightness(int delta, const char **err)
+{
+    if (!read_backlight()) {
+        *err = "no backlight in /sys/class/backlight";
+        show(K_BRT);
+        return false;
+    }
+    if (!desktop_in_path("brightnessctl")) {
+        *err = "brightnessctl is not installed";
+        return false;
+    }
+    char amount[16];
+    snprintf(amount, sizeof amount, "%d%%%c", delta < 0 ? -delta : delta, delta < 0 ? '-' : '+');
+    /* -n1: never all the way to black. */
+    char *argv[] = { "brightnessctl", "-q", "-d", L.bl_dev, "-n1", "set", amount, NULL };
+    spawn_argv(argv);
+    show(K_BRT);
+    return true;
+}
+
+bool laptop_wifi_toggle(const char **err)
+{
+    if (!desktop_in_path("rfkill")) {
+        *err = "rfkill is not installed (util-linux)";
+        return false;
+    }
+    char *argv[] = { "rfkill", "toggle", "wlan", NULL };
+    spawn_argv(argv);
+    /* The readout appears when the kernel reports the change. */
+    if (!L.nradio)
+        show(K_WIFI);
+    return true;
+}
+
+bool laptop_show(const char *what, const char **err)
+{
+    enum kind k = !strcmp(what, "volume") ? K_VOL : !strcmp(what, "mic") ? K_MIC
+                : !strcmp(what, "brightness") ? K_BRT : !strcmp(what, "wifi") ? K_WIFI : K_NONE;
+    if (k == K_NONE) {
+        *err = "osd shows volume, mic, brightness or wifi";
+        return false;
+    }
+    show(k);
+    return true;
+}
+
+void laptop_volume_changed(const struct volume_state *s)
+{
+    if (L.port_seen && s->port_changes != L.port_changes)
+        show(K_VOL);
+    L.port_changes = s->port_changes;
+    L.port_seen = true;
+}
+
+/* ---------- display layouts ---------- */
+
+#define MAX_OUTS 8
+
+struct outs {
+    char name[MAX_OUTS][32];
+    int n;
+    int panel;              /* index of the laptop panel, or -1 */
+};
+
+static bool is_panel(const char *n)
+{
+    return !strncmp(n, "eDP", 3) || !strncmp(n, "LVDS", 4) || !strncmp(n, "DSI", 3);
+}
+
+static void connected_outputs(struct outs *o)
+{
+    o->n = 0;
+    o->panel = -1;
+    /* Tests list connectors here; Xvfb has none. */
+    const char *fake = getenv("DECKWM_TEST_OUTPUTS");
+    char from_file[256];
+    if (fake && fake[0] == '/') {
+        /* A file holding the list, so a test can change it. */
+        FILE *f = fopen(fake, "r");
+        from_file[0] = '\0';
+        if (f) {
+            if (!fgets(from_file, sizeof from_file, f))
+                from_file[0] = '\0';
+            fclose(f);
+        }
+        from_file[strcspn(from_file, "\n")] = '\0';
+        fake = from_file;
+    }
+    if (fake) {
+        for (const char *p = fake; *p && o->n < MAX_OUTS;) {
+            size_t n = strcspn(p, ",");
+            snprintf(o->name[o->n++], sizeof o->name[0], "%.*s", (int)n, p);
+            p += n;
+            if (*p == ',')
+                p++;
+        }
+    } else {
+        xcb_randr_get_screen_resources_current_reply_t *res =
+            xcb_randr_get_screen_resources_current_reply(
+                wm.conn, xcb_randr_get_screen_resources_current(wm.conn, wm.root), NULL);
+        if (res) {
+            xcb_randr_output_t *outs = xcb_randr_get_screen_resources_current_outputs(res);
+            int n = xcb_randr_get_screen_resources_current_outputs_length(res);
+            for (int i = 0; i < n && o->n < MAX_OUTS; i++) {
+                xcb_randr_get_output_info_reply_t *oi = xcb_randr_get_output_info_reply(
+                    wm.conn, xcb_randr_get_output_info(wm.conn, outs[i], res->config_timestamp),
+                    NULL);
+                if (oi && oi->connection == XCB_RANDR_CONNECTION_CONNECTED)
+                    snprintf(o->name[o->n++], sizeof o->name[0], "%.*s",
+                             xcb_randr_get_output_info_name_length(oi),
+                             (const char *)xcb_randr_get_output_info_name(oi));
+                free(oi);
+            }
+            free(res);
+        }
+    }
+    for (int i = 0; i < o->n; i++)
+        if (is_panel(o->name[i]) && o->panel < 0)
+            o->panel = i;
+}
+
+static void run_xrandr(const char *args)
+{
+    char *argv[32];
+    int n = 0;
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", args);
+    argv[n++] = "xrandr";
+    for (char *save = NULL, *t = strtok_r(buf, " ", &save); t && n < 31;
+         t = strtok_r(NULL, " ", &save))
+        argv[n++] = t;
+    argv[n] = NULL;
+    log_info("display: xrandr %s", args);
+    spawn_argv(argv);
+}
+
+static void disp_message(const char *l1, const char *l2, const char *badge)
+{
+    snprintf(L.disp1, sizeof L.disp1, "%s", l1);
+    snprintf(L.disp2, sizeof L.disp2, "%s", l2);
+    snprintf(L.disp_badge, sizeof L.disp_badge, "%s", badge ? badge : "");
+    show(K_DISP);
+}
+
+bool laptop_display(const char **err)
+{
+    if (!desktop_in_path("xrandr")) {
+        disp_message("xrandr is not installed", "it switches displays: xorg-xrandr", "MISSING");
+        *err = "xrandr is not installed";
+        return false;
+    }
+    struct outs o;
+    connected_outputs(&o);
+    int main = o.panel >= 0 ? o.panel : 0;
+    if (o.n < 2) {
+        char l1[96];
+        snprintf(l1, sizeof l1, "%s only", o.n ? o.name[main] : "no output");
+        disp_message(l1, "no external display connected", NULL);
+        return true;
+    }
+    /* Layouts for each external display, then the panel alone. */
+    static char labels[6 * MAX_OUTS + 1][96], values[6 * MAX_OUTS + 1][400];
+    const char *lp[6 * MAX_OUTS + 1], *vp[6 * MAX_OUTS + 1];
+    int n = 0;
+    const char *P = o.name[main];
+    char offs[300] = "";
+    for (int i = 0; i < o.n; i++)
+        if (i != main)
+            snprintf(offs + strlen(offs), sizeof offs - strlen(offs), " --output %s --off",
+                     o.name[i]);
+    for (int i = 0; i < o.n; i++) {
+        if (i == main)
+            continue;
+        const char *E = o.name[i];
+        static const char *const where[] = { "right", "left", "above" };
+        static const char *const flag[] = { "--right-of", "--left-of", "--above" };
+        for (int k = 0; k < 3; k++) {
+            snprintf(labels[n], sizeof labels[n], "extend %s: %s", where[k], E);
+            snprintf(values[n], sizeof values[n], "--output %s --auto --output %s --auto %s %s",
+                     P, E, flag[k], P);
+            n++;
+        }
+        snprintf(labels[n], sizeof labels[n], "mirror: %s", E);
+        snprintf(values[n], sizeof values[n], "--output %s --auto --output %s --auto --same-as %s",
+                 P, E, P);
+        n++;
+        snprintf(labels[n], sizeof labels[n], "%s only", E);
+        snprintf(values[n], sizeof values[n], "--output %s --off --output %s --auto", P, E);
+        n++;
+    }
+    snprintf(labels[n], sizeof labels[n], "%s only", P);
+    snprintf(values[n], sizeof values[n], "--output %s --auto%s", P, offs);
+    n++;
+    for (int i = 0; i < n; i++) {
+        lp[i] = labels[i];
+        vp[i] = values[i];
+    }
+    return deck_pick("display:", lp, NULL, vp, (size_t)n, run_xrandr, err);
+}
+
+/* ---------- setup ---------- */
+
+void laptop_init(void)
+{
+    const char *root = getenv("DECKWM_SYSROOT");
+    snprintf(L.root, sizeof L.root, "%s", root ? root : "");
+    find_backlight();
+    char path[512];
+    snprintf(path, sizeof path, "%s/dev/rfkill", L.root);
+    /* Tests use a FIFO; read-write keeps it from reporting hang-ups. */
+    L.rfkill_fd = open(path, (root && *root ? O_RDWR : O_RDONLY) | O_NONBLOCK | O_CLOEXEC);
+    if (L.rfkill_fd >= 0 &&
+        loop_add_fd(wm.loop, L.rfkill_fd, POLLIN, rfkill_ready, NULL) < 0) {
+        close(L.rfkill_fd);
+        L.rfkill_fd = -1;
+    }
+    if (L.rfkill_fd < 0)
+        log_debug("laptop: no %s (%s); no Wi-Fi radio readout", path, strerror(errno));
+}
+
+void laptop_fini(void)
+{
+    if (L.rfkill_fd >= 0) {
+        loop_remove_fd(wm.loop, L.rfkill_fd);
+        close(L.rfkill_fd);
+    }
+    loop_timer_destroy(L.hide);
+    loop_timer_destroy(L.poll);
+    deco_free(&L.ops);
+    memset(&L, 0, sizeof L);
+    L.rfkill_fd = -1;
+}
+
+void laptop_dump(struct json_writer *w)
+{
+    static const char *const kinds[] = { NULL, "volume", "mic", "brightness", "wifi", "display" };
+    jw_obj_begin(w);
+    jw_key(w, "visible"); jw_bool(w, L.visible);
+    jw_key(w, "kind"); jw_str(w, L.visible ? kinds[L.kind] : NULL);
+    if (L.visible) {
+        struct osd_view v;
+        describe(&v);
+        jw_key(w, "line1"); jw_str(w, v.line1);
+        jw_key(w, "line2"); jw_str(w, v.max ? NULL : v.line2);
+        jw_key(w, "value"); jw_str(w, v.value);
+        jw_key(w, "badge"); jw_str(w, v.badge);
+        jw_key(w, "level"); jw_int(w, v.max ? v.level : -1);
+        jw_key(w, "rect");
+        jw_obj_begin(w);
+        jw_key(w, "x"); jw_int(w, L.rect.x);
+        jw_key(w, "y"); jw_int(w, L.rect.y);
+        jw_key(w, "w"); jw_int(w, L.rect.w);
+        jw_key(w, "h"); jw_int(w, L.rect.h);
+        jw_obj_end(w);
+    }
+    jw_key(w, "backlight"); jw_str(w, L.bl_dev[0] ? L.bl_dev : NULL);
+    jw_key(w, "radios"); jw_int(w, L.nradio);
+    jw_obj_end(w);
+}

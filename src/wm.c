@@ -8,6 +8,7 @@
 #include "floating.h"
 #include "gridmap.h"
 #include "keys.h"
+#include "laptop.h"
 #include "log.h"
 #include "restart.h"
 #include "spawn.h"
@@ -692,6 +693,7 @@ static void volume_changed(void *data, const struct volume_state *s)
     wm.status.volume_percent = s->percent;
     wm.status.muted = s->muted;
     wm.status.mic_muted = s->mic_known && s->mic_muted;
+    laptop_volume_changed(s);
     wm_bars_changed();
 }
 
@@ -1489,6 +1491,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     list_for_each(fc, &wm.clients, link)
         wm_frame_damaged(fc);
     tray_init();
+    laptop_init();
     wm_bars_changed();
     xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(wm.conn,
         xcb_query_pointer(wm.conn, wm.root), NULL);
@@ -1510,6 +1513,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
 
 void wm_fini(void)
 {
+    laptop_fini();
     gridmap_fini();
     deck_fini();
     comp_fini();

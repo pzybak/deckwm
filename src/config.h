@@ -40,6 +40,7 @@ struct config_var {
 };
 
 enum ice_position { ICE_TOP, ICE_BOTTOM, ICE_CENTER };
+enum osd_position { OSD_BOTTOM, OSD_TOP, OSD_CENTER };
 
 /* An ICE panel: a summoned floating window that follows you around. */
 struct ice_def {
@@ -100,6 +101,9 @@ struct config {
     int console_w;              /* percent of the work area or px */
     bool console_w_pct;
     int console_rows;
+    /* The laptop-key readout: `osd position bottom|top|center`, `osd timeout 1500`. */
+    int osd_position;           /* enum osd_position */
+    int osd_timeout_ms;
 
     struct config_var *vars;
     size_t nvars;
