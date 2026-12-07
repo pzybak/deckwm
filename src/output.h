@@ -32,6 +32,7 @@ struct output {
     /* The bar on this output. */
     int bar_side;               /* enum bar_side */
     struct rect bar_rect;       /* empty when there is no bar */
+    struct rect bar_shown;      /* where the compositor last drew it */
     struct deco bar;            /* drawing operations, rebuilt on change */
 };
 

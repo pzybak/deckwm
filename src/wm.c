@@ -595,7 +595,23 @@ void wm_bars_changed(void)
     }
     if (!tray_placed)
         tray_hide();
-    comp_schedule();
+    /* The clock and the readings only change the bars; a bar that moved
+     * or changed size needs everything redrawn. */
+    bool moved = false;
+    list_for_each(o, &wm.outputs, link) {
+        struct rect r = o->bar.n ? o->bar_rect : (struct rect){ 0 };
+        if (r.x != o->bar_shown.x || r.y != o->bar_shown.y || r.w != o->bar_shown.w ||
+            r.h != o->bar_shown.h)
+            moved = true;
+        o->bar_shown = r;
+    }
+    if (moved) {
+        comp_schedule();
+        return;
+    }
+    list_for_each(o, &wm.outputs, link)
+        if (o->bar_shown.w)
+            comp_damage(o->bar_shown.x, o->bar_shown.y, o->bar_shown.w, o->bar_shown.h);
 }
 
 static void clock_tick(void *data)
@@ -706,7 +722,7 @@ static void volume_changed(void *data, const struct volume_state *s)
 static void sample_stats(void *data)
 {
     uint64_t now = loop_now_ms();
-    bool changed = false, any = false;
+    bool any = false;
     struct client *c;
     list_for_each(c, &wm.clients, link)
         any = any || (c->visible && c->pid > 0);
@@ -720,11 +736,10 @@ static void sample_stats(void *data)
         if (!c->visible || c->pid <= 0)
             continue;
         c->stats.pid = c->pid;
+        /* Only that frame's numbers change on screen. */
         if (procstat_sample_tree(&table, &c->stats, now))
-            changed = true;
+            comp_damage(c->frame_rect.x, c->frame_rect.y, c->frame_rect.w, c->frame_rect.h);
     }
-    if (changed)
-        comp_schedule();
 }
 
 /* Floating windows keep their place relative to the output when a node

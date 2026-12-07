@@ -131,6 +131,24 @@ static struct {
     double ov_start;            /* deck console slide-in start, 0 = none */
     double hold;                /* tests: freeze animations at this progress, <0 = off */
     bool sync_timing;           /* DECKWM_FRAME_TIMING: glFinish so times include the GPU */
+
+    /* Partial redraws. A frame repaints only what changed when every
+     * change since the last one has a known area. The offscreen buffers
+     * (scene, glow, mask) keep their pictures between frames; the screen's
+     * back buffer is EGL_EXT_buffer_age old, so it also gets the areas of
+     * the frames in between. */
+    bool frame_full;            /* something without an area changed */
+    bool have_dmg;
+    struct rect frame_dmg;      /* bounding box of this frame's changes */
+    bool clipping;              /* drawing is limited to `clip` */
+    struct rect clip;
+#define DMG_HISTORY 4
+    struct { bool full; struct rect r; } hist[DMG_HISTORY]; /* [0] = last frame */
+    bool buffer_age;
+    PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC swap_damage;
+    bool last_post, last_masked; /* how the previous frame was drawn */
+    struct fbo glow_d;          /* the glow's quarter-size source, kept */
+    uint64_t partial_frames;
 } comp = { .alpha = 1.0f, .hold = -1 };
 
 static void render(void);
@@ -168,10 +186,46 @@ static void count_ask(const char *who)
     }
 }
 
+/* Redraws come in two kinds: the whole screen (layout, focus, overlays,
+ * animation; anything without a known area), or only damaged areas
+ * (window contents, the bar's text). */
+static void need_full(void)
+{
+    comp.need_render = true;
+    comp.frame_full = true;
+}
+
+static void need_area(struct rect r)
+{
+    comp.need_render = true;
+    if (r.x < 0) { r.w += r.x; r.x = 0; }
+    if (r.y < 0) { r.h += r.y; r.y = 0; }
+    if (r.x + r.w > comp.sw) r.w = comp.sw - r.x;
+    if (r.y + r.h > comp.sh) r.h = comp.sh - r.y;
+    if (r.w <= 0 || r.h <= 0)
+        return;
+    if (!comp.have_dmg) {
+        comp.frame_dmg = r;
+        comp.have_dmg = true;
+        return;
+    }
+    struct rect *d = &comp.frame_dmg;
+    int x0 = r.x < d->x ? r.x : d->x, y0 = r.y < d->y ? r.y : d->y;
+    int x1 = r.x + r.w > d->x + d->w ? r.x + r.w : d->x + d->w;
+    int y1 = r.y + r.h > d->y + d->h ? r.y + r.h : d->y + d->h;
+    *d = (struct rect){ x0, y0, x1 - x0, y1 - y0 };
+}
+
 void comp_schedule_from(const char *who)
 {
     count_ask(who);
-    comp.need_render = true;
+    need_full();
+}
+
+void comp_damage_from(const char *who, int x, int y, int w, int h)
+{
+    count_ask(who);
+    need_area((struct rect){ x, y, w, h });
 }
 
 /* ---------- GL ---------- */
@@ -675,6 +729,15 @@ static bool egl_setup(void)
     }
     /* Wait for vertical blank so the screen never tears. */
     eglSwapInterval(comp.dpy, 1);
+    /* For partial redraws: how old the back buffer is, and telling the
+     * server what changed. */
+    comp.buffer_age = has_ext(exts, "EGL_EXT_buffer_age");
+    if (has_ext(exts, "EGL_KHR_swap_buffers_with_damage"))
+        comp.swap_damage = (PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC)eglGetProcAddress(
+            "eglSwapBuffersWithDamageKHR");
+    else if (has_ext(exts, "EGL_EXT_swap_buffers_with_damage"))
+        comp.swap_damage = (PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC)eglGetProcAddress(
+            "eglSwapBuffersWithDamageEXT");
 
     comp.prog_tex = link_program(fs_tex_src);
     comp.prog_solid = link_program(fs_solid_src);
@@ -804,7 +867,7 @@ static void add_win(xcb_window_t id, xcb_window_t above)
         list_insert(&sib->link, &w->link);
     else
         list_append(&comp.stack, &w->link);
-    comp.need_render = true;
+    need_full();
 }
 
 static void remove_win(struct cwin *w, bool destroyed)
@@ -814,7 +877,7 @@ static void remove_win(struct cwin *w, bool destroyed)
     release_texture(w);
     list_remove(&w->link);
     free(w);
-    comp.need_render = true;
+    need_full();
 }
 
 static void restack(struct cwin *w, xcb_window_t above)
@@ -825,7 +888,7 @@ static void restack(struct cwin *w, xcb_window_t above)
         list_insert(&sib->link, &w->link);
     else
         list_insert(&comp.stack, &w->link); /* no sibling: bottom */
-    comp.need_render = true;
+    need_full();
 }
 
 /* ---------- fullscreen bypass ---------- */
@@ -873,7 +936,7 @@ static void set_redirect(bool on)
         log_debug("compositor: unredirected for a fullscreen window");
     }
     comp.redirected = on;
-    comp.need_render = true;
+    need_full();
 }
 
 bool comp_fullscreen_bypassed(void)
@@ -1226,10 +1289,44 @@ static double anim_t(double start)
     return t < 0 ? 0 : t > 1 ? 1 : t;
 }
 
+static struct rect intersect(struct rect a, struct rect b)
+{
+    int x0 = a.x > b.x ? a.x : b.x, y0 = a.y > b.y ? a.y : b.y;
+    int x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    int y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    return (struct rect){ x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0 };
+}
+
+static struct rect unite(struct rect a, struct rect b)
+{
+    if (a.w <= 0 || a.h <= 0)
+        return b;
+    if (b.w <= 0 || b.h <= 0)
+        return a;
+    int x0 = a.x < b.x ? a.x : b.x, y0 = a.y < b.y ? a.y : b.y;
+    int x1 = a.x + a.w > b.x + b.w ? a.x + a.w : b.x + b.w;
+    int y1 = a.y + a.h > b.y + b.h ? a.y + a.h : b.y + b.h;
+    return (struct rect){ x0, y0, x1 - x0, y1 - y0 };
+}
+
+/* Limit drawing to r (screen pixels, top-left origin), and to the
+ * frame's area during a partial redraw. */
 static void scissor(struct rect r)
 {
+    if (comp.clipping)
+        r = intersect(r, comp.clip);
     glEnable(GL_SCISSOR_TEST);
     glScissor(r.x, comp.sh - (r.y + r.h), r.w > 0 ? r.w : 0, r.h > 0 ? r.h : 0);
+}
+
+/* End a scissor(): back to the frame's area, or no limit. */
+static void scissor_off(void)
+{
+    if (comp.clipping)
+        glScissor(comp.clip.x, comp.sh - (comp.clip.y + comp.clip.h), comp.clip.w,
+                  comp.clip.h);
+    else
+        glDisable(GL_SCISSOR_TEST);
 }
 
 static bool fbo_ensure(struct fbo *f, int w, int h)
@@ -1319,7 +1416,7 @@ static void draw_cwin(struct cwin *w)
     draw_window(w);
     draw_decorations(w);
     if (w->slide.active)
-        glDisable(GL_SCISSOR_TEST);
+        scissor_off();
     comp.shift_x = sx;
     comp.shift_y = sy;
     comp.alpha = a;
@@ -1357,7 +1454,7 @@ static void draw_overlay(void)
     comp.shift_y = (float)(-(r.y + r.h - clip.y) * (1 - e));
     scissor(clip);
     draw_ops(d, f);
-    glDisable(GL_SCISSOR_TEST);
+    scissor_off();
     comp.shift_y = 0;
     if (od && of)
         draw_ops(od, of);
@@ -1368,7 +1465,7 @@ void comp_overlay_opened(void)
     if (!comp.active)
         return;
     comp.ov_start = anim_ms() > 0 ? now_ms() : 0;
-    comp.need_render = true;
+    need_full();
     if (comp.ov_start > 0)
         anim_wake(true);
 }
@@ -1430,25 +1527,62 @@ static void draw_scene(void)
             draw_rgb_rect((struct rect){ a.x, a.y + (comp.tr.dy > 0 ? ny : oy) - 1, a.w, 1 },
                           seam);
     }
-    glDisable(GL_SCISSOR_TEST);
+    scissor_off();
     list_for_each(w, &comp.stack, link)
         if (!slides_with_node(w))
             draw_cwin(w);
     draw_overlay();
 }
 
-/* Glow source: the scene at a quarter size, blurred. Returns its texture
- * or 0. */
-static GLuint build_glow(void)
+/* The glow's buffers, a quarter of the screen each way. */
+static int glow_w(void) { return (comp.sw + 3) / 4; }
+static int glow_h(void) { return (comp.sh + 3) / 4; }
+
+/* Quarter-size area of the glow that a change of `a` (screen pixels)
+ * reaches: one texel for the downsample's taps, five each way for the
+ * two blur passes. */
+static struct rect glow_reach(struct rect a)
 {
-    int gw = (comp.sw + 3) / 4, gh = (comp.sh + 3) / 4;
-    if (!fbo_ensure(&comp.glow_a, gw, gh) || !fbo_ensure(&comp.glow_b, gw, gh))
+    int gw = glow_w(), gh = glow_h();
+    struct rect q = { a.x / 4 - 6, a.y / 4 - 6, 0, 0 };
+    q.w = (a.x + a.w + 3) / 4 + 6 - q.x;
+    q.h = (a.y + a.h + 3) / 4 + 6 - q.y;
+    return intersect(q, (struct rect){ 0, 0, gw, gh });
+}
+
+/* Screen area whose pixels change when the scene changes in `a`. */
+static struct rect fx_reach(struct rect a, bool glow)
+{
+    if (!glow)
+        return a;
+    struct rect q = glow_reach(a);
+    struct rect r = { q.x * 4, q.y * 4, q.w * 4, q.h * 4 };
+    return intersect(unite(r, a), (struct rect){ 0, 0, comp.sw, comp.sh });
+}
+
+static void glow_scissor(struct rect q)
+{
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(q.x, glow_h() - (q.y + q.h), q.w, q.h);
+}
+
+/* Glow source: the scene at a quarter size, blurred. Only the part a
+ * change in `area` reaches is redone (NULL = all of it); the buffers keep
+ * the rest from earlier frames. Returns the texture or 0. */
+static GLuint build_glow(const struct rect *area)
+{
+    int gw = glow_w(), gh = glow_h();
+    if (!fbo_ensure(&comp.glow_a, gw, gh) || !fbo_ensure(&comp.glow_b, gw, gh) ||
+        !fbo_ensure(&comp.glow_d, gw, gh))
         return 0;
     struct rect full = { 0, 0, gw, gh };
+    struct rect q = area ? glow_reach(*area) : full;
     glViewport(0, 0, gw, gh);
     glActiveTexture(GL_TEXTURE0);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_a.fb);
+    /* Each pass has its own buffer, so what isn't redone stays right. */
+    glow_scissor(q);
+    glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_d.fb);
     glUseProgram(comp.prog_down);
     glUniform2f(comp.u_down_texel, 1.0f / (GLfloat)comp.sw, 1.0f / (GLfloat)comp.sh);
     glUniform1f(comp.u_down_use_mask, comp.masked ? 1.0f : 0.0f);
@@ -1459,14 +1593,24 @@ static GLuint build_glow(void)
     glUseProgram(comp.prog_blur);
     glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_b.fb);
     glUniform2f(comp.u_blur_dir, 1.0f / (GLfloat)gw, 0);
-    glBindTexture(GL_TEXTURE_2D, comp.glow_a.tex);
+    glBindTexture(GL_TEXTURE_2D, comp.glow_d.tex);
     post_quad(comp.u_blur_dst, comp.u_blur_src, full, gw, gh, full, gw, gh);
 
     glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_a.fb);
     glUniform2f(comp.u_blur_dir, 0, 1.0f / (GLfloat)gh);
     glBindTexture(GL_TEXTURE_2D, comp.glow_b.tex);
     post_quad(comp.u_blur_dst, comp.u_blur_src, full, gw, gh, full, gw, gh);
+    glDisable(GL_SCISSOR_TEST);
     return comp.glow_a.tex;
+}
+
+static bool want_glow(void)
+{
+    struct output *o;
+    list_for_each(o, &wm.outputs, link)
+        if (fx_params_for(wm.theme, o->scale).glow > 0)
+            return true;
+    return list_empty(&wm.outputs) && fx_params_for(wm.theme, 1).glow > 0;
 }
 
 static void final_quad(struct rect r, double scale, GLuint glow)
@@ -1483,23 +1627,20 @@ static void final_quad(struct rect r, double scale, GLuint glow)
 
 /* Scene texture to the screen with the theme's effects, per output (each
  * monitor gets its own vignette and scanline phase). */
-static void post_process(void)
+static void post_process(const struct rect *area)
 {
     glDisable(GL_BLEND);
     /* The mask (or anything, unused) on unit 2 for both passes. */
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, comp.masked ? comp.mask.tex : comp.scene.tex);
     glActiveTexture(GL_TEXTURE0);
-    bool want_glow = false;
+    GLuint glow = want_glow() ? build_glow(area) : 0;
     struct output *o;
-    list_for_each(o, &wm.outputs, link)
-        want_glow = want_glow || fx_params_for(wm.theme, o->scale).glow > 0;
-    if (list_empty(&wm.outputs))
-        want_glow = fx_params_for(wm.theme, 1).glow > 0;
-    GLuint glow = want_glow ? build_glow() : 0;
 
+    /* To the screen, inside the frame's area when it has one. */
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, comp.sw, comp.sh);
+    scissor_off();
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(comp.prog_final);
@@ -1566,7 +1707,7 @@ static bool animations_step(void)
 static void anim_tick(void *data)
 {
     count_ask("animation");
-    comp.need_render = true;
+    need_full();
 }
 
 static void anim_wake(bool on)
@@ -1638,7 +1779,7 @@ void comp_node_transition(struct output *o, int dx, int dy)
     comp.tr.dy = dy > 0 ? 1 : dy < 0 ? -1 : 0;
     comp.tr.start = now_ms();
     comp.tr.active = true;
-    comp.need_render = true;
+    need_full();
     anim_wake(true);
 }
 
@@ -1662,7 +1803,7 @@ void comp_slide_window(xcb_window_t win, int dx, int dy, int clip_x, int clip_y,
     w->slide.dy = dy;
     w->slide.clip = (struct rect){ clip_x, clip_y, clip_w, clip_h };
     w->slide.start = now_ms();
-    comp.need_render = true;
+    need_full();
     anim_wake(true);
 }
 
@@ -1679,7 +1820,7 @@ static void effects_changed(const char *why)
             w->slide.active = false;
         }
     }
-    comp.need_render = true;
+    need_full();
 }
 
 bool comp_effects_set(int mode)
@@ -1711,7 +1852,7 @@ void comp_config_changed(void)
     fx_policy_battery(&comp.policy, &wm.status.bat, wm.config->effects_battery);
     if (was != comp.policy.user)
         effects_changed("config");
-    comp.need_render = true;
+    need_full();
 }
 
 static void write_screenshot(const char *path)
@@ -1745,7 +1886,38 @@ static void render(void)
     bool post = want_post() && fbo_ensure(&comp.scene, comp.sw, comp.sh);
     comp.fx_drawn = post;
     comp.masked = post && !effects_on_windows() && fbo_ensure(&comp.mask, comp.sw, comp.sh);
-    if (comp.masked) {
+
+    /* Partial or whole? Partial when every change has an area, nothing
+     * moves, and the offscreen pictures are from a frame drawn the same
+     * way. */
+    bool partial = comp.have_dmg && !comp.frame_full && !running && !comp.tr.active &&
+                   comp.ov_start == 0 && comp.frames > 0 && post == comp.last_post &&
+                   comp.masked == comp.last_masked;
+    struct rect scene_area = comp.frame_dmg;
+    bool glow = post && want_glow();
+    struct rect changed = fx_reach(scene_area, glow);
+    /* The screen's back buffer: what it is missing since it was shown. */
+    struct rect screen_area = changed;
+    bool screen_partial = false;
+    if (partial && comp.buffer_age) {
+        EGLint age = 0;
+        eglQuerySurface(comp.dpy, comp.surf, EGL_BUFFER_AGE_EXT, &age);
+        screen_partial = age >= 1 && age <= DMG_HISTORY + 1;
+        for (int i = 0; screen_partial && i < age - 1; i++) {
+            if (comp.hist[i].full)
+                screen_partial = false;
+            else
+                screen_area = unite(screen_area, comp.hist[i].r);
+        }
+    }
+    /* Without effects the scene is drawn straight to the screen, so it
+     * needs the screen's view of what is out of date. */
+    if (partial && !post && !screen_partial)
+        partial = false;
+    comp.frame_full = false;
+    comp.have_dmg = false;
+
+    if (comp.masked && !partial) {
         /* Where windows show their own contents, drawn exactly like the
          * scene (slides, stacking, overlays on top). */
         glBindFramebuffer(GL_FRAMEBUFFER, comp.mask.fb);
@@ -1760,6 +1932,12 @@ static void render(void)
     }
     glBindFramebuffer(GL_FRAMEBUFFER, post ? comp.scene.fb : 0);
     glViewport(0, 0, comp.sw, comp.sh);
+    /* The scene keeps its picture between frames when it is offscreen. */
+    if (partial) {
+        comp.clipping = true;
+        comp.clip = post ? scene_area : screen_area;
+        scissor_off();
+    }
     uint32_t bg = wm.theme ? wm.theme->background : 0x010803;
     glClearColor((float)((bg >> 16) & 0xff) / 255.0f, (float)((bg >> 8) & 0xff) / 255.0f,
                  (float)(bg & 0xff) / 255.0f, 1.0f);
@@ -1768,8 +1946,21 @@ static void render(void)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     draw_scene();
-    if (post)
-        post_process();
+    if (post) {
+        /* Effects for the changed part; to the screen for what it lacks. */
+        comp.clipping = partial && screen_partial;
+        comp.clip = screen_area;
+        post_process(partial ? &scene_area : NULL);
+    }
+    comp.clipping = false;
+    glDisable(GL_SCISSOR_TEST);
+    memmove(&comp.hist[1], &comp.hist[0], (DMG_HISTORY - 1) * sizeof comp.hist[0]);
+    comp.hist[0].full = !partial;
+    comp.hist[0].r = changed;
+    comp.last_post = post;
+    comp.last_masked = comp.masked;
+    if (partial)
+        comp.partial_frames++;
     if (comp.pending_shot) {
         glFinish();
         write_screenshot(comp.pending_shot);
@@ -1780,7 +1971,15 @@ static void render(void)
         glFinish();
     /* Timed before the swap, which may wait for the vertical blank. */
     double ms = now_ms() - t0;
-    eglSwapBuffers(comp.dpy, comp.surf);
+    if (partial && screen_partial && comp.swap_damage) {
+        /* Tell the X server only this part changed (GL's rows start at
+         * the bottom). */
+        EGLint r[4] = { screen_area.x, comp.sh - screen_area.y - screen_area.h, screen_area.w,
+                        screen_area.h };
+        comp.swap_damage(comp.dpy, comp.surf, r, 1);
+    } else {
+        eglSwapBuffers(comp.dpy, comp.surf);
+    }
     /* With the hold test hook animations never end; stop redrawing. */
     if (comp.hold >= 0)
         running = false;
@@ -1832,7 +2031,10 @@ void comp_handle_event(const xcb_generic_event_t *ev)
                                           e->area.width, e->area.height });
             w->damages++;
             count_ask("damage");
-            comp.need_render = true;
+            /* Only that part of the screen changes (slides redraw
+             * everything anyway). */
+            need_area((struct rect){ w->x + w->bw + e->area.x, w->y + w->bw + e->area.y,
+                                     e->area.width, e->area.height });
         }
         return;
     }
@@ -1869,7 +2071,7 @@ void comp_handle_event(const xcb_generic_event_t *ev)
             if (w->slide.active && w->slide.out)
                 w->slide.active = false; /* back before it finished leaving */
             release_texture(w); /* a new backing pixmap comes with mapping */
-            comp.need_render = true;
+            need_full();
         }
         break;
     }
@@ -1881,7 +2083,7 @@ void comp_handle_event(const xcb_generic_event_t *ev)
             /* Sliding out: keep the last picture until the slide ends. */
             if (!(w->slide.active && w->slide.out))
                 release_texture(w);
-            comp.need_render = true;
+            need_full();
         }
         break;
     }
@@ -1890,7 +2092,7 @@ void comp_handle_event(const xcb_generic_event_t *ev)
         if (e->window == wm.root) {
             comp.sw = e->width;
             comp.sh = e->height;
-            comp.need_render = true;
+            need_full();
             break;
         }
         struct cwin *w = find(e->window);
@@ -1916,7 +2118,7 @@ void comp_handle_event(const xcb_generic_event_t *ev)
                 list_append(&comp.stack, &w->link);
             else
                 list_insert(&comp.stack, &w->link);
-            comp.need_render = true;
+            need_full();
         }
         break;
     }
@@ -2038,7 +2240,7 @@ bool comp_init(void)
     }
     xcb_ungrab_server(wm.conn);
     comp.active = true;
-    comp.need_render = true;
+    need_full();
     fx_policy_init(&comp.policy, !wm.config || wm.config->effects);
     const char *hold = getenv("DECKWM_TEST_ANIM_HOLD");
     comp.hold = hold && *hold ? strtod(hold, NULL) : -1;
@@ -2069,6 +2271,7 @@ void comp_fini(void)
         fbo_free(&comp.snap);
         fbo_free(&comp.mask);
         fbo_free(&comp.snap_mask);
+        fbo_free(&comp.glow_d);
         eglMakeCurrent(comp.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (comp.surf)
             eglDestroySurface(comp.dpy, comp.surf);
@@ -2147,6 +2350,8 @@ void comp_dump(struct json_writer *w)
      * most. */
     jw_key(w, "redraws");
     jw_obj_begin(w);
+    jw_key(w, "partial"); jw_int(w, (int64_t)comp.partial_frames);
+    jw_key(w, "buffer_age"); jw_bool(w, comp.buffer_age);
     jw_key(w, "by");
     jw_obj_begin(w);
     for (int i = 0; i < MAX_ASKERS && askers[i].who; i++) {
