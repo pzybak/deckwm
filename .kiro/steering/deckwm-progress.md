@@ -27,8 +27,13 @@ after Neuromancer-era cyberpunk. Target: ThinkPad T490 (Intel UHD 620,
   nl80211 SSID, real tray apps and real frame times are untested until the
   T490 (Task 24).
 
-## Status (as of commit 0b45e0c)
-Tasks 1-17 done, approved and committed; 32 test suites pass in both builds.
+## Status (as of commit e7a560a)
+Tasks 1-19 done, approved and committed; 36 test suites pass in both builds.
+- Task 18: grid map overview (Super+g, gridmap.c + core map.c) and a
+  tileable `map window` (Super+Shift+g), drawings not thumbnails.
+- Task 19: laptop keys (laptop.c + core osd.c): volume via libpulse up to
+  150%, brightnessctl, rfkill, xrandr display picker; `osd position`,
+  `osd timeout` config. Readout shows on output (speaker/headphone) switch.
 - Task 17 (deck console, src/deck.c + core console.c/desktop.c) approved:
   Super+d, `console width 50%` / `console rows 8`, windows mixed with apps,
   `deckwm-msg console dmenu`. No console without the compositor (accepted).
