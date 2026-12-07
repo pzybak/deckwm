@@ -107,6 +107,9 @@ struct config {
     /* Notifications: `notify position top-right|...`, `notify timeout 5000`. */
     int notify_corner;          /* enum notify_corner (notify.h) */
     int notify_timeout_ms;
+    /* Locking: `lock idle MINUTES` (0 = never), `lock dpms SECONDS`. */
+    int lock_idle_min;
+    int lock_dpms_s;
 
     struct config_var *vars;
     size_t nvars;

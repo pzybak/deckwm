@@ -141,6 +141,41 @@ static int ppm_pixel(const char *path, int x, int y)
     return 0;
 }
 
+/* --grab-root FILE: save what the X server shows (above any compositor,
+ * e.g. a screen locker) as a P6 PPM. */
+static int grab_root(const char *path)
+{
+    xcb_connection_t *c = xcb_connect(NULL, NULL);
+    if (xcb_connection_has_error(c))
+        return 1;
+    xcb_screen_t *s = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
+    int w = s->width_in_pixels, h = s->height_in_pixels;
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return 1;
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    /* In bands, to stay under the request size limit. */
+    for (int y = 0; y < h; y += 64) {
+        int n = y + 64 > h ? h - y : 64;
+        xcb_get_image_reply_t *r = xcb_get_image_reply(c,
+            xcb_get_image(c, XCB_IMAGE_FORMAT_Z_PIXMAP, s->root, 0, (int16_t)y, (uint16_t)w,
+                          (uint16_t)n, 0xffffffff), NULL);
+        if (!r) {
+            fclose(f);
+            return 1;
+        }
+        const uint8_t *d = xcb_get_image_data(r);
+        for (int i = 0; i < w * n; i++) {
+            uint8_t rgb[3] = { d[i * 4 + 2], d[i * 4 + 1], d[i * 4] };
+            fwrite(rgb, 1, 3, f);
+        }
+        free(r);
+    }
+    fclose(f);
+    xcb_disconnect(c);
+    return 0;
+}
+
 /* --hold-selection NAME: own a selection until killed (pretends to be
  * another compositor when NAME is _NET_WM_CM_S0). */
 static int hold_selection(const char *name)
@@ -214,6 +249,8 @@ int main(int argc, char **argv)
         return tray_icon(argv[2], argv[3]);
     if (argc == 5 && !strcmp(argv[1], "--pixel"))
         return ppm_pixel(argv[2], atoi(argv[3]), atoi(argv[4]));
+    if (argc == 3 && !strcmp(argv[1], "--grab-root"))
+        return grab_root(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--hold-selection"))
         return hold_selection(argv[2]);
     const char *cls = "deckwm-testclient", *title = "deckwm test client";
