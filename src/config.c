@@ -1,4 +1,5 @@
 #include "config.h"
+#include "bar.h"
 #include "buf.h"
 #include "words.h"
 
@@ -399,22 +400,62 @@ static struct output_cfg *output_cfg(struct config *c, const char *name)
     if (!a)
         return NULL;
     c->outputs = a;
-    a[c->noutputs] = (struct output_cfg){ .name = strdup(name) };
+    a[c->noutputs] = (struct output_cfg){ .name = strdup(name), .bar_side = -1 };
     return &a[c->noutputs++];
+}
+
+/* bar position SIDE | bar fields F... | bar seconds yes|no | bar date yes|no */
+static void parse_bar(struct parse_ctx *p, struct words *w)
+{
+    struct bar_cfg *b = &p->cfg->bar;
+    const char *what = w->n > 1 ? w->v[1] : "";
+    if (!strcmp(what, "position") && w->n == 3) {
+        enum bar_side s;
+        if (!bar_side_from_name(w->v[2], &s))
+            add_error(p, "bar position is top, bottom, left, right or none");
+        else
+            b->side = s;
+    } else if (!strcmp(what, "fields") && w->n >= 2) {
+        b->nfields = 0;
+        for (int i = 2; i < w->n && b->nfields < 16; i++) {
+            enum bar_field f;
+            if (!bar_field_from_name(w->v[i], &f))
+                add_error(p, "unknown bar field \"%s\" (grid cpu mem disk temp wifi vpn "
+                             "battery volume brightness notifications clock tray)", w->v[i]);
+            else
+                b->fields[b->nfields++] = f;
+        }
+    } else if ((!strcmp(what, "seconds") || !strcmp(what, "date")) && w->n == 3 &&
+               (!strcmp(w->v[2], "yes") || !strcmp(w->v[2], "no"))) {
+        bool on = !strcmp(w->v[2], "yes");
+        if (!strcmp(what, "seconds"))
+            b->seconds = on;
+        else
+            b->date = on;
+    } else {
+        add_error(p, "usage: bar position SIDE | bar fields ... | bar seconds yes|no | "
+                     "bar date yes|no");
+    }
 }
 
 /* output NAME scale X */
 static void parse_output(struct parse_ctx *p, struct words *w)
 {
     if (w->n < 4) {
-        add_error(p, "usage: output NAME scale X");
+        add_error(p, "usage: output NAME scale X | output NAME bar SIDE");
         return;
     }
     struct output_cfg *o = output_cfg(p->cfg, w->v[1]);
     if (!o)
         return;
     for (int i = 2; i + 1 < w->n; i += 2) {
-        if (!strcmp(w->v[i], "scale")) {
+        if (!strcmp(w->v[i], "bar")) {
+            enum bar_side s;
+            if (!bar_side_from_name(w->v[i + 1], &s))
+                add_error(p, "output bar is top, bottom, left, right or none");
+            else
+                o->bar_side = s;
+        } else if (!strcmp(w->v[i], "scale")) {
             char *end;
             double s = strtod(w->v[i + 1], &end);
             if (*end || s < 0.5 || s > 4)
@@ -516,6 +557,14 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             parse_grid_max(p, w.v[1]);
     } else if (!strcmp(d, "output")) {
         parse_output(p, &w);
+    } else if (!strcmp(d, "bar")) {
+        parse_bar(p, &w);
+    } else if (!strcmp(d, "tray")) {
+        /* tray CLASS original: this app's icon keeps its own colors. */
+        if (w.n != 3 || strcmp(w.v[2], "original"))
+            add_error(p, "usage: tray CLASS original");
+        else
+            push_str(&c->bar.tray_original, &c->bar.ntray_original, w.v[1]);
     } else if (!strcmp(d, "ice")) {
         parse_ice(p, &w);
     } else if (!strcmp(d, "floating_modifier")) {
@@ -661,6 +710,12 @@ static struct config *config_new(void)
     c->floating_modifier = MOD_4;
     c->compositor = true;
     c->font_size = 9;
+    /* The agreed default bar: grid, Wi-Fi, battery, volume, clock. */
+    c->bar.side = BAR_TOP;
+    static const int def[] = { BF_GRID, BF_WIFI, BF_BATTERY, BF_VOLUME, BF_CLOCK, BF_TRAY };
+    memcpy(c->bar.fields, def, sizeof def);
+    c->bar.nfields = (int)(sizeof def / sizeof *def);
+    c->bar.seconds = true;
     snprintf(c->compositor_backend, sizeof c->compositor_backend, "auto");
     return c;
 }
@@ -733,6 +788,9 @@ void config_free(struct config *c)
     for (size_t i = 0; i < c->noutputs; i++)
         free(c->outputs[i].name);
     free(c->outputs);
+    for (size_t i = 0; i < c->bar.ntray_original; i++)
+        free(c->bar.tray_original[i]);
+    free(c->bar.tray_original);
     free(c->font);
     free(c->theme);
     free(c->path);

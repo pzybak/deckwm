@@ -9,12 +9,15 @@
 #include "log.h"
 #include "restart.h"
 #include "spawn.h"
+#include "bar.h"
 #include "text.h"
+#include "tray.h"
 #include "volume.h"
 #include "wifi.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <time.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,6 +121,7 @@ void wm_refresh_node(struct node *n)
     if (!n->live)
         grid_collect(&wm.grid, n);
     update_desktops();
+    wm_bars_changed();
 }
 
 void wm_move_client_to_node(struct client *c, struct node *dst)
@@ -435,6 +439,159 @@ void wm_apply_theme_to_outputs(void)
         wm_set_focus_output(wm.focus_out);
 }
 
+/* ---------- bar ---------- */
+
+static int bar_measure(void *ctx, const char *s)
+{
+    return text_width(ctx, s);
+}
+
+static struct bar_fields config_fields(void)
+{
+    struct bar_fields f = { .n = 0 };
+    for (int i = 0; wm.config && i < wm.config->bar.nfields && i < BAR_MAX_FIELDS; i++)
+        f.f[f.n++] = (enum bar_field)wm.config->bar.fields[i];
+    return f;
+}
+
+static enum bar_side output_bar_side(const struct output *o)
+{
+    for (size_t i = 0; wm.config && i < wm.config->noutputs; i++)
+        if (!strcmp(wm.config->outputs[i].name, o->name) && wm.config->outputs[i].bar_side >= 0)
+            return (enum bar_side)wm.config->outputs[i].bar_side;
+    return wm.config ? (enum bar_side)wm.config->bar.side : BAR_TOP;
+}
+
+static struct bar_metrics output_bar_metrics(const struct output *o)
+{
+    return (struct bar_metrics){
+        .pad = o->pad, .ascent = font_ascent(o->font), .line = font_height(o->font),
+        .border = o->deco.border,
+    };
+}
+
+/* Sides and rectangles; must run before work areas are computed. */
+static void layout_bars(void)
+{
+    struct bar_fields f = config_fields();
+    struct output *o;
+    list_for_each(o, &wm.outputs, link) {
+        o->bar_side = output_bar_side(o);
+        o->bar_rect = (struct rect){ 0, 0, 0, 0 };
+        if (!o->font || o->bar_side == BAR_NONE || f.n == 0)
+            continue;
+        struct bar_metrics m = output_bar_metrics(o);
+        int t = bar_thickness(wm.theme, &m, o->bar_side, &f, bar_measure, o->font);
+        struct rect r = o->rect;
+        switch (o->bar_side) {
+        case BAR_TOP: o->bar_rect = (struct rect){ r.x, r.y, r.w, t }; break;
+        case BAR_BOTTOM: o->bar_rect = (struct rect){ r.x, r.y + r.h - t, r.w, t }; break;
+        case BAR_LEFT: o->bar_rect = (struct rect){ r.x, r.y, t, r.h }; break;
+        case BAR_RIGHT: o->bar_rect = (struct rect){ r.x + r.w - t, r.y, t, r.h }; break;
+        case BAR_NONE: break;
+        }
+    }
+}
+
+static bool node_urgent(const struct node *n)
+{
+    const struct client *c;
+    list_for_each(c, &wm.clients, link)
+        if (c->node == n && c->urgent)
+            return true;
+    return false;
+}
+
+/* The output that carries the tray: the primary one with a tray field,
+ * else the first such output. */
+static struct output *tray_output(const struct bar_fields *f)
+{
+    bool want = false;
+    for (int i = 0; i < f->n; i++)
+        want = want || f->f[i] == BF_TRAY;
+    if (!want)
+        return NULL;
+    struct output *o, *first = NULL;
+    list_for_each(o, &wm.outputs, link) {
+        if (!o->bar_rect.w)
+            continue;
+        if (o->primary)
+            return o;
+        if (!first)
+            first = o;
+    }
+    return first;
+}
+
+void wm_bars_changed(void)
+{
+    if (!wm.theme || !wm.outputs.next)
+        return;
+    struct bar_fields f = config_fields();
+    struct output *to = tray_output(&f);
+    bool tray_placed = false;
+    struct output *o;
+    list_for_each(o, &wm.outputs, link) {
+        if (!o->bar_rect.w || !o->node) {
+            o->bar.n = 0;
+            continue;
+        }
+        struct bar_input in = {
+            .st = &wm.status, .coords = NULL, .name = o->node->name,
+            .notify_count = 0, .dnd = false,
+            .seconds = wm.config->bar.seconds, .date = wm.config->bar.date,
+            .now = (long)time(NULL),
+        };
+        char coords[16];
+        in.coords = grid_coords(o->node, coords, sizeof coords);
+        for (int i = 0; i < 9; i++) {
+            int gx = o->node->gx + i % 3 - 1, gy = o->node->gy + i / 3 - 1;
+            if (!grid_in_bounds(&wm.grid, gx, gy)) {
+                in.cells[i] = CELL_OUT;
+                continue;
+            }
+            const struct node *n = grid_find(&wm.grid, gx, gy);
+            if (i == 4)
+                in.cells[i] = CELL_CURRENT;
+            else if (n && node_urgent(n))
+                in.cells[i] = CELL_ALERT;
+            else if (n && (con_window_count(n->ws) || !list_empty(&n->floating)))
+                in.cells[i] = CELL_WINDOWS;
+            else
+                in.cells[i] = CELL_EMPTY;
+        }
+        struct bar_metrics m = output_bar_metrics(o);
+        int icon = m.line;
+        struct bar_fields of = f;
+        if (o == to) {
+            in.tray_count = (int)tray_count();
+            in.tray_icon = icon;
+        } else {
+            /* Only one output carries the tray. */
+            of.n = 0;
+            for (int i = 0; i < f.n; i++)
+                if (f.f[i] != BF_TRAY)
+                    of.f[of.n++] = f.f[i];
+        }
+        int tx, ty;
+        bar_build(&o->bar, wm.theme, &m, (enum bar_side)o->bar_side, o->bar_rect, &of, &in,
+                  bar_measure, o->font, &tx, &ty);
+        if (o == to && tx >= 0) {
+            tray_place(tx, ty, icon, m.pad,
+                       o->bar_side == BAR_LEFT || o->bar_side == BAR_RIGHT);
+            tray_placed = true;
+        }
+    }
+    if (!tray_placed)
+        tray_hide();
+    comp_schedule();
+}
+
+static void clock_tick(void *data)
+{
+    wm_bars_changed();
+}
+
 void wm_apply_theme(void)
 {
     const char *name = wm.config ? wm.config->theme : "phosphor-green";
@@ -449,6 +606,9 @@ void wm_apply_theme(void)
     struct client *c;
     list_for_each(c, &wm.clients, link)
         wm_frame_damaged(c);
+    /* Bar sizes follow the font. */
+    if (wm.outputs.next && !list_empty(&wm.outputs))
+        wm_update_struts();
 }
 
 struct output *wm_output_for(const struct client *c)
@@ -517,7 +677,7 @@ static void sample_status(void *data)
     } else {
         wf->ssid[0] = '\0';
     }
-    comp_schedule();
+    wm_bars_changed();
 }
 
 static void volume_changed(void *data, const struct volume_state *s)
@@ -526,7 +686,7 @@ static void volume_changed(void *data, const struct volume_state *s)
     wm.status.volume_percent = s->percent;
     wm.status.muted = s->muted;
     wm.status.mic_muted = s->mic_known && s->mic_muted;
-    comp_schedule();
+    wm_bars_changed();
 }
 
 /* Every 2 s, sample CPU, memory and disk for windows on screen. */
@@ -636,7 +796,8 @@ void wm_client_forget(struct client *c)
 
 bool wm_is_own_window(xcb_window_t win)
 {
-    return win == wm.check_win || win == wm.root || comp_is_own_window(win);
+    return win == wm.check_win || win == wm.root || comp_is_own_window(win) ||
+           tray_owns(win) || tray_is_wrapper(win, NULL);
 }
 
 /* ---------- EWMH root properties ---------- */
@@ -692,6 +853,7 @@ static bool ranges_overlap(int a0, int a1, int b0, int b1)
 void wm_update_struts(void)
 {
     int W = wm.screen->width_in_pixels, H = wm.screen->height_in_pixels;
+    layout_bars();
     struct output *o;
     list_for_each(o, &wm.outputs, link) {
         struct rect r = o->rect;
@@ -715,6 +877,39 @@ void wm_update_struts(void)
                 (v = (int)s[3] - (H - (r.y + r.h))) > bottom)
                 bottom = v;
         }
+        /* deckwm's own bar sits just inside any dock on the same edge (so
+         * an external panel and the bar never overlap) and reserves its
+         * own strip. */
+        if (o->bar_rect.w && o->bar_rect.h) {
+            switch (o->bar_side) {
+            case BAR_TOP:
+                o->bar_rect.y = r.y + top;
+                top += o->bar_rect.h;
+                break;
+            case BAR_BOTTOM:
+                o->bar_rect.y = r.y + r.h - bottom - o->bar_rect.h;
+                bottom += o->bar_rect.h;
+                break;
+            case BAR_LEFT:
+                o->bar_rect.x = r.x + left;
+                left += o->bar_rect.w;
+                break;
+            case BAR_RIGHT:
+                o->bar_rect.x = r.x + r.w - right - o->bar_rect.w;
+                right += o->bar_rect.w;
+                break;
+            default:
+                break;
+            }
+            /* A side bar runs between the docks above and below it. */
+            if (o->bar_side == BAR_LEFT || o->bar_side == BAR_RIGHT) {
+                o->bar_rect.y = r.y + top;
+                o->bar_rect.h = r.h - top - bottom;
+            } else {
+                o->bar_rect.x = r.x + left;
+                o->bar_rect.w = r.w - left - right;
+            }
+        }
         o->workarea = (struct rect){ r.x + left, r.y + top, r.w - left - right,
                                      r.h - top - bottom };
         if (o->workarea.w < 100 || o->workarea.h < 100)
@@ -727,6 +922,7 @@ void wm_update_struts(void)
     xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root, atoms._NET_WORKAREA,
                         XCB_ATOM_CARDINAL, 32, 4, wa);
     wm_arrange();
+    wm_bars_changed();
 }
 
 /* ---------- event handlers ---------- */
@@ -958,7 +1154,7 @@ static void handle_event(xcb_generic_event_t *ev)
         return;
     }
     comp_handle_event(ev);
-    if (outputs_handle_event(ev))
+    if (outputs_handle_event(ev) || tray_handle_event(ev))
         return;
     switch (type) {
     case 0: log_x_error((xcb_generic_error_t *)ev); break;
@@ -1237,6 +1433,9 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
         loop_timer_arm(wm.status_timer, 2000, 2000);
     if (!volume_init(wm.loop, getenv("DECKWM_PULSE_SERVER"), volume_changed, NULL))
         log_warn("volume: cannot start the sound server connection");
+    wm.clock_timer = loop_timer_create(wm.loop, clock_tick, NULL);
+    if (wm.clock_timer)
+        loop_timer_arm(wm.clock_timer, 1000 - (uint64_t)(loop_now_ms() % 1000), 1000);
     /* The first output starts in the middle of the grid so every
      * direction is open; others get the nearest free nodes. */
     grid_init(&wm.grid, wm.config->grid_cols, wm.config->grid_rows);
@@ -1259,6 +1458,8 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     struct client *fc;
     list_for_each(fc, &wm.clients, link)
         wm_frame_damaged(fc);
+    tray_init();
+    wm_bars_changed();
     xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(wm.conn,
         xcb_query_pointer(wm.conn, wm.root), NULL);
     if (qp) {
@@ -1314,6 +1515,8 @@ void wm_fini(void)
     outputs_fini();
     loop_timer_destroy(wm.stats_timer);
     loop_timer_destroy(wm.status_timer);
+    loop_timer_destroy(wm.clock_timer);
+    tray_fini();
     volume_fini();
     wifi_fini();
     theme_free(wm.theme);

@@ -38,6 +38,11 @@ static void defaults(struct theme *t)
     t->header_right = (struct field_list){ { F_PID, F_CPU, F_MEM }, 3 };
     t->footer_right = (struct field_list){ { F_SIZE }, 1 };
     t->tag = TAG_INVERTED;
+    t->bar_bg = 0x010803;
+    t->bar_text = 0x33ff66;
+    t->bar_label = 0x1c8a3a;
+    t->bar_border = 0x33ff66;
+    t->tray_recolor = true;
     t->alert_cpu = 50;
     t->alert_mem_mb = 2048;
     t->alert_io_kbs = 20480;
@@ -85,6 +90,10 @@ static uint32_t *color_slot(struct theme *t, const char *role)
         { "grid", offsetof(struct theme, grid) },
         { "footer", offsetof(struct theme, footer) },
         { "alert", offsetof(struct theme, alert) },
+        { "bar.background", offsetof(struct theme, bar_bg) },
+        { "bar.text", offsetof(struct theme, bar_text) },
+        { "bar.label", offsetof(struct theme, bar_label) },
+        { "bar.border", offsetof(struct theme, bar_border) },
     };
     for (size_t i = 0; i < sizeof plain / sizeof *plain; i++)
         if (!strcmp(role, plain[i].name))
@@ -193,6 +202,10 @@ static void parse_line(struct theme *t, char *line, struct pctx *p)
         snprintf(t->separator, sizeof t->separator, "%s", v);
     } else if (!strcmp(k, "title_separator")) {
         snprintf(t->title_separator, sizeof t->title_separator, "%s", v);
+    } else if (!strcmp(k, "tray_recolor")) {
+        if (strcmp(v, "yes") && strcmp(v, "no"))
+            err(p, "tray_recolor takes yes or no, got \"%s\"", v);
+        t->tray_recolor = !strcmp(v, "yes");
     } else if (!strcmp(k, "class_case")) {
         t->uppercase_class = !strcmp(v, "upper");
     } else if (!strcmp(k, "tag")) {

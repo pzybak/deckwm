@@ -157,6 +157,7 @@ static void remove_output(struct output *o)
         list_remove(&o->link);
         free(o->name);
         font_close(o->font);
+        deco_free(&o->bar);
         free(o);
         wm_refresh_node(n); /* stays if it holds windows */
         return;
@@ -166,6 +167,7 @@ static void remove_output(struct output *o)
     list_remove(&o->link);
     free(o->name);
     font_close(o->font);
+        deco_free(&o->bar);
     free(o);
 }
 
@@ -365,6 +367,7 @@ void outputs_fini(void)
         list_remove(&o->link);
         free(o->name);
         font_close(o->font);
+        deco_free(&o->bar);
         free(o);
     }
 }

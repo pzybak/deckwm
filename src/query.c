@@ -189,6 +189,9 @@ void query_handle_ipc(uint32_t type, const char *payload, size_t len,
             jw_key(&w, "focused"); jw_bool(&w, o == wm.focus_out);
             jw_key(&w, "node");
             jw_str(&w, o->node ? grid_coords(o->node, tmp, sizeof tmp) : NULL);
+            static const char *const sides[] = { "top", "bottom", "left", "right", "none" };
+            jw_key(&w, "bar"); jw_str(&w, o->bar_rect.w ? sides[o->bar_side] : "none");
+            dump_rect(&w, "bar_rect", o->bar_rect);
             jw_obj_end(&w);
         }
         jw_arr_end(&w);

@@ -54,6 +54,10 @@ struct theme {
     char title_separator[16];   /* between class and title */
 
     uint32_t background, grid, footer, alert;
+    /* Bar: panel fill, values, labels and the rule along its inner edge. */
+    uint32_t bar_bg, bar_text, bar_label, bar_border;
+    /* Tray icons are recolored from bar_bg (dark) to bar_text (bright). */
+    bool tray_recolor;
     int grid_step;          /* background grid spacing, 0 = none */
     struct state_colors focused, unfocused, urgent;
 

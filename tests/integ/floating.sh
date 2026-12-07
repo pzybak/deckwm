@@ -88,9 +88,9 @@ sleep 0.3   # slide-in animation
 read -r ix iy iw ih <<EOF
 $(win_geom "$(frame_of "$drop")")
 EOF
-expect_eq "$ix,$iy" "8,8" "ICE panel position"
+expect_eq "$ix,$iy" "8,$(($(wa y) + 8))" "ICE panel position"
 expect_eq "$iw" 1904 "ICE panel width"
-expect_eq "$ih" $(( (1080 - 16) * 40 / 100 )) "ICE panel height"
+expect_eq "$ih" $(( ($(wa h) - 16) * 40 / 100 )) "ICE panel height"
 
 # Pressing the key again dismisses it.
 xdotool key super+grave

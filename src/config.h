@@ -51,10 +51,21 @@ struct ice_def {
     enum ice_position pos;
 };
 
-/* Per-output settings: `output NAME scale 1.5`. */
+/* Per-output settings: `output NAME scale 1.5`, `output NAME bar left`. */
 struct output_cfg {
     char *name;
     double scale;           /* 0 = from the monitor's physical size */
+    int bar_side;           /* -1 = the global `bar position` */
+};
+
+/* The bar: `bar position`, `bar fields`, `bar seconds`, `bar date`. */
+struct bar_cfg {
+    int side;               /* enum bar_side; default top */
+    int fields[16];         /* enum bar_field */
+    int nfields;
+    bool seconds, date;
+    char **tray_original;   /* classes whose tray icons keep their colors */
+    size_t ntray_original;
 };
 
 struct config {
@@ -62,6 +73,7 @@ struct config {
 
     struct output_cfg *outputs;
     size_t noutputs;
+    struct bar_cfg bar;
 
     struct ice_def *ice;
     size_t nice;

@@ -49,3 +49,10 @@ alert io 20480
 effect scanlines 0.25
 effect glow 1.1
 effect vignette 0
+
+# The bar: panel, values, labels, and the rule along its inner edge.
+color bar.background #0b1018
+color bar.text #8fe3ff
+color bar.label #5f8aa0
+color bar.border #2c4a5c
+tray_recolor yes

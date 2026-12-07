@@ -10,6 +10,7 @@ unit_tests = {
   'procstat' : files('unit/test_procstat.c'),
   'theme' : files('unit/test_theme.c'),
   'status' : files('unit/test_status.c'),
+  'bar' : files('unit/test_bar.c'),
 }
 
 lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'
@@ -36,7 +37,7 @@ if get_option('integration_tests') and xvfb.found()
     lsan_env,
   ]
   # Screen sizes for tests that need something other than 1920x1080.
-  integ_sizes = { 'outputs' : '2880x1080' }
+  integ_sizes = { 'outputs' : '2880x1080', 'bar' : '2880x1080' }
   integ_tests = [
     'start_stop',
     'another_wm',
@@ -52,6 +53,7 @@ if get_option('integration_tests') and xvfb.found()
     'outputs',
     'compositor',
     'status',
+    'bar',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,

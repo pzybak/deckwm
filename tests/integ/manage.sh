@@ -11,7 +11,9 @@ spawn_client a --size 300x200
 wait_until win_mapped "$a_WIN" || fail "new window not mapped"
 wait_for_log "managed $a_WIN" || fail "new window not managed"
 # Tiled next to the adopted window, inside the 8px gap.
-expect_eq "$(win_geom "$(frame_of "$a_WIN")" | cut -d' ' -f2,4)" "8 1064" "managed frame geometry"
+expect_eq "$(win_geom "$(frame_of "$a_WIN")" | cut -d' ' -f2,4)" \
+    "$(($(wa y) + 8)) $(($(wa h) - 16))" "managed frame geometry"
+[ "$(wa y)" -gt 0 ] || fail "the bar reserves no space"
 # The client sits inside the frame exactly as _NET_FRAME_EXTENTS says
 # (left, right, top = header, bottom = footer + border).
 ext=$(xprop -id "$a_WIN" _NET_FRAME_EXTENTS | sed 's/.*= //; s/,//g')
