@@ -13,6 +13,8 @@ cc = meson.get_compiler('c')
 add_project_arguments(
   '-D_GNU_SOURCE',
   '-DDECKWM_VERSION="@0@"'.format(meson.project_version()),
+  '-DDECKWM_FONT_DIR="@0@"'.format(get_option('prefix') / get_option('datadir') / 'deckwm/fonts'),
+  '-DDECKWM_SOURCE_FONT_DIR="@0@"'.format(meson.project_source_root() / 'data/fonts'),
   cc.get_supported_arguments([
     '-Wshadow',
     '-Wstrict-prototypes',
@@ -98,5 +100,8 @@ deckwm_msg = executable('deckwm-msg',
 install_data('data/deckwm-terminal', install_dir : get_option('bindir'),
   install_mode : 'rwxr-xr-x')
 install_data('data/config', install_dir : get_option('sysconfdir') / 'xdg/deckwm')
+install_data('data/fonts/VT323-Regular.ttf', 'data/fonts/ShareTechMono-Regular.ttf',
+  'data/fonts/OFL-VT323.txt', 'data/fonts/OFL-ShareTechMono.txt',
+  install_dir : get_option('datadir') / 'deckwm/fonts')
 
 subdir('tests')

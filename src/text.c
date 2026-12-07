@@ -163,6 +163,41 @@ void font_close(struct font *f)
         FT_Done_FreeType(ft);
 }
 
+void text_add_font_dir(const char *dir)
+{
+    FcInit();
+    if (!FcConfigAppFontAddDir(NULL, (const FcChar8 *)dir))
+        log_debug("font: no fonts added from %s", dir);
+}
+
+int font_cap_height(struct font *f)
+{
+    FT_Face fc = f->faces[0].ft;
+    FT_UInt gi = FT_Get_Char_Index(fc, 'H');
+    if (!gi || FT_Load_Glyph(fc, gi, FT_LOAD_DEFAULT))
+        return f->ascent * 7 / 10;
+    return (int)lround(fc->glyph->metrics.height / 64.0);
+}
+
+struct font *font_open_visual(const char *name, double px)
+{
+    struct font *f = font_open(name, px);
+    if (!f)
+        return NULL;
+    int cap = font_cap_height(f);
+    double want = px * TEXT_CAP_RATIO;
+    if (cap <= 0 || fabs(cap - want) < 0.75)
+        return f;
+    double scaled = px * want / cap;
+    font_close(f);
+    return font_open(name, scaled);
+}
+
+double text_pt_to_px(double pt, double dpi)
+{
+    return pt * (dpi > 0 ? dpi : 96.0) / 72.0;
+}
+
 int font_ascent(const struct font *f) { return f->ascent; }
 int font_descent(const struct font *f) { return f->descent; }
 int font_height(const struct font *f) { return f->ascent + f->descent; }

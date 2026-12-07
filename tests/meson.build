@@ -15,7 +15,8 @@ foreach name, src : unit_tests
   exe = executable('test_' + name, src,
     include_directories : include_directories('unit'),
     dependencies : core)
-  test(name, exe, suite : 'unit', env : [lsan_env])
+  test(name, exe, suite : 'unit',
+    env : [lsan_env, 'DECKWM_FONT_DIR=' + meson.project_source_root() / 'data/fonts'])
 endforeach
 
 testclient = executable('deckwm-testclient',

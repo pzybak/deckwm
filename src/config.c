@@ -524,6 +524,21 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             add_error(p, "floating_modifier takes a modifier such as Mod4");
         else
             c->floating_modifier = m;
+    } else if (!strcmp(d, "font")) {
+        /* font NAME... : any installed font, overriding the theme's. */
+        if (w.n < 2) {
+            add_error(p, "font needs a name, e.g. font VT323");
+        } else {
+            free(c->font);
+            c->font = strdup(words_rest(&w, 1));
+        }
+    } else if (!strcmp(d, "font_size")) {
+        char *end = NULL;
+        double pt = w.n == 2 ? strtod(w.v[1], &end) : 0;
+        if (!end || *end || pt < 5 || pt > 30)
+            add_error(p, "font_size takes points between 5 and 30, e.g. font_size 9");
+        else
+            c->font_size = pt;
     } else if (!strcmp(d, "compositor")) {
         if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
             add_error(p, "compositor takes yes or no");
@@ -645,6 +660,7 @@ static struct config *config_new(void)
     c->focus_follows_mouse = true;
     c->floating_modifier = MOD_4;
     c->compositor = true;
+    c->font_size = 9;
     snprintf(c->compositor_backend, sizeof c->compositor_backend, "auto");
     return c;
 }
@@ -717,6 +733,7 @@ void config_free(struct config *c)
     for (size_t i = 0; i < c->noutputs; i++)
         free(c->outputs[i].name);
     free(c->outputs);
+    free(c->font);
     free(c->theme);
     free(c->path);
     free(c);

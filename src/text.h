@@ -36,9 +36,23 @@ struct shaped {
     int width;              /* advance width in pixels */
 };
 
+/* Make fonts in `dir` (deckwm's bundled fonts) available by name. */
+void text_add_font_dir(const char *dir);
+
 /* Open a font by fontconfig pattern ("Terminus:pixelsize=20") or by file
  * path (ending in .ttf/.otf), at `px` pixels. NULL on failure. */
 struct font *font_open(const char *name, double px);
+
+/* Open a font so that its capital letters are as tall as those of a
+ * typical monospace font at `px` pixels (cap height = TEXT_CAP_RATIO*px).
+ * Fonts with unusual proportions, like VT323, then look the same size as
+ * any other at the same setting. */
+#define TEXT_CAP_RATIO 0.70
+struct font *font_open_visual(const char *name, double px);
+int font_cap_height(struct font *f);
+
+/* Points to pixels for a screen of `dpi` (from the output's size). */
+double text_pt_to_px(double pt, double dpi);
 void font_close(struct font *f);
 int font_ascent(const struct font *f);
 int font_descent(const struct font *f);

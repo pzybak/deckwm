@@ -1,6 +1,7 @@
 #include "test.h"
 #include "text.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
 static struct font *f;
@@ -32,6 +33,40 @@ TEST(fit_truncates_on_glyph_boundaries)
     CHECK(n == 4);
 }
 
+TEST(visual_size_matches_bundled_fonts)
+{
+    const char *dir = getenv("DECKWM_FONT_DIR");
+    CHECK(dir != NULL);
+    if (!dir)
+        return;
+    char a[512], b[512];
+    snprintf(a, sizeof a, "%s/VT323-Regular.ttf", dir);
+    snprintf(b, sizeof b, "%s/ShareTechMono-Regular.ttf", dir);
+    struct font *vt = font_open_visual(a, 20), *st = font_open_visual(b, 20);
+    CHECK(vt && st);
+    if (vt && st) {
+        CHECK_EQ_STR(font_family(vt), "VT323");
+        CHECK_EQ_STR(font_family(st), "Share Tech Mono");
+        /* Same visible letter height (14 px for 20 px text), within 1 px. */
+        CHECK(abs(font_cap_height(vt) - 14) <= 1);
+        CHECK(abs(font_cap_height(st) - 14) <= 1);
+    }
+    font_close(vt);
+    font_close(st);
+    /* By name, once the bundled directory is registered. */
+    text_add_font_dir(dir);
+    struct font *byname = font_open_visual("VT323", 20);
+    CHECK(byname && !strcmp(font_family(byname), "VT323"));
+    font_close(byname);
+}
+
+TEST(points_to_pixels)
+{
+    /* 9 pt on the 157 dpi T490 panel is about 20 px. */
+    CHECK(text_pt_to_px(9, 157) > 19.5 && text_pt_to_px(9, 157) < 20.0);
+    CHECK(text_pt_to_px(9, 96) == 12.0);
+}
+
 TEST(draws_pixels)
 {
     int w = 200, h = 40;
@@ -55,6 +90,8 @@ int main(void)
         RUN(fit_truncates_on_glyph_boundaries);
         RUN(draws_pixels);
     }
+    RUN(visual_size_matches_bundled_fonts);
+    RUN(points_to_pixels);
     font_close(f);
     return test_summary();
 }

@@ -21,6 +21,14 @@ grid.max 8x6
 
 theme phosphor-green
 
+# Text size in points; deckwm converts it per monitor, so text is the same
+# physical size everywhere. Sizes mean visible letter height, so every
+# font looks the same size at the same setting.
+font_size 9
+# Use any installed font instead of the theme's (VT323 for phosphor,
+# Share Tech Mono for sprawl-noir):
+#   font Terminus
+
 bindsym $mod+Return exec $term
 bindsym $mod+Shift+q kill
 bindsym $mod+Shift+c reload

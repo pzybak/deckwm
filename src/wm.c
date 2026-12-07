@@ -9,6 +9,7 @@
 #include "log.h"
 #include "restart.h"
 #include "spawn.h"
+#include "text.h"
 
 #include <poll.h>
 #include <stdlib.h>
@@ -1044,6 +1045,11 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     wm.config = wm_load_config(config_path);
     if (!wm.config)
         return -1;
+    /* Bundled fonts (VT323, Share Tech Mono): the installed copy, or the
+     * source tree when running from a build directory. */
+    const char *fontdir = access(DECKWM_FONT_DIR, R_OK) == 0 ? DECKWM_FONT_DIR
+                                                              : DECKWM_SOURCE_FONT_DIR;
+    text_add_font_dir(fontdir);
     /* The first output starts in the middle of the grid so every
      * direction is open; others get the nearest free nodes. */
     grid_init(&wm.grid, wm.config->grid_cols, wm.config->grid_rows);

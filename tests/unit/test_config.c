@@ -129,6 +129,20 @@ TEST(exec_lines_and_grid)
     config_free(c);
 }
 
+TEST(fonts)
+{
+    struct config *c = config_load_string("", "t");
+    CHECK(c->font == NULL);
+    CHECK(c->font_size == 9);
+    config_free(c);
+    c = config_load_string("font Share Tech Mono\nfont_size 10.5\nfont_size 99\n", "t");
+    CHECK_EQ_STR(c->font, "Share Tech Mono");
+    CHECK(c->font_size == 10.5);
+    CHECK_EQ_INT(c->nerrors, 1);
+    CHECK_EQ_INT(c->errors[0].line, 3);
+    config_free(c);
+}
+
 TEST(includes)
 {
     write_file("main", "set $mod Mod4\ninclude parts/*.conf\ninclude missing-file\n");
@@ -217,6 +231,7 @@ int main(void)
     RUN(errors_have_line_numbers);
     RUN(continuation_lines);
     RUN(exec_lines_and_grid);
+    RUN(fonts);
     RUN(includes);
     RUN(include_loop_is_stopped);
     RUN(missing_file);
