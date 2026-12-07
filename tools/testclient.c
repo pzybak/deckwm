@@ -1,0 +1,215 @@
+/* deckwm-testclient: a tiny X client for integration tests.
+ *
+ * Creates one window with the requested properties, maps it, prints its
+ * window id as 0x%08x on stdout and keeps running until it receives
+ * WM_DELETE_WINDOW (exit 0), SIGTERM, or the connection drops.
+ *
+ * Every ConfigureNotify is logged to stderr as "configure X Y W H".
+ */
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <xcb/xcb.h>
+#include <xcb/xcb_icccm.h>
+
+static xcb_connection_t *conn;
+
+static xcb_atom_t atom(const char *name)
+{
+    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(
+        conn, xcb_intern_atom(conn, 0, (uint16_t)strlen(name), name), NULL);
+    xcb_atom_t a = r ? r->atom : XCB_NONE;
+    free(r);
+    return a;
+}
+
+static bool parse_size(const char *s, int *w, int *h)
+{
+    return sscanf(s, "%dx%d", w, h) == 2 && *w > 0 && *h > 0;
+}
+
+static void usage(void)
+{
+    fputs("usage: deckwm-testclient [--class NAME] [--title TITLE] [--size WxH]\n"
+          "  [--min WxH] [--max WxH] [--transient-for WIN] [--type TYPE]\n"
+          "  [--urgent] [--fullscreen] [--no-delete] [--no-pid]\n"
+          "  [--strut LEFT,RIGHT,TOP,BOTTOM] [--bypass-compositor]\n"
+          "  [--unmap-after MS] [--exit-after MS]\n", stderr);
+    exit(2);
+}
+
+int main(int argc, char **argv)
+{
+    const char *cls = "deckwm-testclient", *title = "deckwm test client";
+    const char *type = NULL;
+    int w = 300, h = 200, minw = 0, minh = 0, maxw = 0, maxh = 0;
+    long transient = 0;
+    bool urgent = false, fullscreen = false, del = true, pid = true;
+    bool bypass = false;
+    int strut[4] = { 0 };
+    bool has_strut = false;
+    int unmap_after = 0, exit_after = 0;
+
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        const char *v = i + 1 < argc ? argv[i + 1] : NULL;
+#define NEEDARG() do { if (!v) usage(); i++; } while (0)
+        if (!strcmp(a, "--class")) { NEEDARG(); cls = v; }
+        else if (!strcmp(a, "--title")) { NEEDARG(); title = v; }
+        else if (!strcmp(a, "--size")) { NEEDARG(); if (!parse_size(v, &w, &h)) usage(); }
+        else if (!strcmp(a, "--min")) { NEEDARG(); if (!parse_size(v, &minw, &minh)) usage(); }
+        else if (!strcmp(a, "--max")) { NEEDARG(); if (!parse_size(v, &maxw, &maxh)) usage(); }
+        else if (!strcmp(a, "--transient-for")) { NEEDARG(); transient = strtol(v, NULL, 0); }
+        else if (!strcmp(a, "--type")) { NEEDARG(); type = v; }
+        else if (!strcmp(a, "--strut")) {
+            NEEDARG();
+            if (sscanf(v, "%d,%d,%d,%d", &strut[0], &strut[1], &strut[2], &strut[3]) != 4)
+                usage();
+            has_strut = true;
+        }
+        else if (!strcmp(a, "--unmap-after")) { NEEDARG(); unmap_after = atoi(v); }
+        else if (!strcmp(a, "--exit-after")) { NEEDARG(); exit_after = atoi(v); }
+        else if (!strcmp(a, "--urgent")) urgent = true;
+        else if (!strcmp(a, "--fullscreen")) fullscreen = true;
+        else if (!strcmp(a, "--no-delete")) del = false;
+        else if (!strcmp(a, "--no-pid")) pid = false;
+        else if (!strcmp(a, "--bypass-compositor")) bypass = true;
+        else usage();
+#undef NEEDARG
+    }
+
+    conn = xcb_connect(NULL, NULL);
+    if (xcb_connection_has_error(conn)) {
+        fputs("testclient: cannot connect\n", stderr);
+        return 1;
+    }
+    xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(conn)).data;
+    xcb_window_t win = xcb_generate_id(conn);
+    uint32_t vals[] = { scr->black_pixel,
+                        XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_EXPOSURE |
+                        XCB_EVENT_MASK_FOCUS_CHANGE };
+    xcb_create_window(conn, XCB_COPY_FROM_PARENT, win, scr->root, 10, 10,
+                      (uint16_t)w, (uint16_t)h, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
+                      scr->root_visual, XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, vals);
+
+    /* WM_CLASS is "instance\0class\0". */
+    size_t cl = strlen(cls);
+    char *wmclass = malloc(cl * 2 + 2);
+    memcpy(wmclass, cls, cl + 1);
+    memcpy(wmclass + cl + 1, cls, cl + 1);
+    xcb_icccm_set_wm_class(conn, win, (uint32_t)(cl * 2 + 2), wmclass);
+    free(wmclass);
+
+    xcb_atom_t utf8 = atom("UTF8_STRING");
+    xcb_icccm_set_wm_name(conn, win, XCB_ATOM_STRING, 8, (uint32_t)strlen(title), title);
+    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win, atom("_NET_WM_NAME"),
+                        utf8, 8, (uint32_t)strlen(title), title);
+
+    xcb_atom_t wm_protocols = atom("WM_PROTOCOLS");
+    xcb_atom_t wm_delete = atom("WM_DELETE_WINDOW");
+    if (del)
+        xcb_icccm_set_wm_protocols(conn, win, wm_protocols, 1, &wm_delete);
+
+    if (pid) {
+        uint32_t p = (uint32_t)getpid();
+        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win, atom("_NET_WM_PID"),
+                            XCB_ATOM_CARDINAL, 32, 1, &p);
+    }
+
+    xcb_size_hints_t hints = { 0 };
+    xcb_icccm_size_hints_set_size(&hints, 1, w, h);
+    if (minw)
+        xcb_icccm_size_hints_set_min_size(&hints, minw, minh);
+    if (maxw)
+        xcb_icccm_size_hints_set_max_size(&hints, maxw, maxh);
+    xcb_icccm_set_wm_normal_hints(conn, win, &hints);
+
+    xcb_icccm_wm_hints_t wmh = { 0 };
+    xcb_icccm_wm_hints_set_input(&wmh, 1);
+    if (urgent)
+        xcb_icccm_wm_hints_set_urgency(&wmh);
+    xcb_icccm_set_wm_hints(conn, win, &wmh);
+
+    if (transient)
+        xcb_icccm_set_wm_transient_for(conn, win, (xcb_window_t)transient);
+
+    if (type) {
+        char name[64];
+        snprintf(name, sizeof name, "_NET_WM_WINDOW_TYPE_%s", type);
+        for (char *p = name + 20; *p; p++)
+            if (*p >= 'a' && *p <= 'z')
+                *p = (char)(*p - 'a' + 'A');
+        xcb_atom_t t = atom(name);
+        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
+                            atom("_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &t);
+    }
+    if (fullscreen) {
+        xcb_atom_t fs = atom("_NET_WM_STATE_FULLSCREEN");
+        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win, atom("_NET_WM_STATE"),
+                            XCB_ATOM_ATOM, 32, 1, &fs);
+    }
+    if (has_strut) {
+        uint32_t s[12] = { (uint32_t)strut[0], (uint32_t)strut[1],
+                           (uint32_t)strut[2], (uint32_t)strut[3] };
+        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win, atom("_NET_WM_STRUT"),
+                            XCB_ATOM_CARDINAL, 32, 4, s);
+    }
+    if (bypass) {
+        uint32_t one = 1;
+        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
+                            atom("_NET_WM_BYPASS_COMPOSITOR"), XCB_ATOM_CARDINAL,
+                            32, 1, &one);
+    }
+
+    xcb_map_window(conn, win);
+    xcb_flush(conn);
+    printf("0x%08x\n", win);
+    fflush(stdout);
+
+    int fd = xcb_get_file_descriptor(conn);
+    long elapsed = 0;
+    for (;;) {
+        xcb_generic_event_t *ev;
+        while ((ev = xcb_poll_for_event(conn))) {
+            switch (ev->response_type & ~0x80) {
+            case XCB_CONFIGURE_NOTIFY: {
+                xcb_configure_notify_event_t *c = (void *)ev;
+                fprintf(stderr, "configure %d %d %d %d\n", c->x, c->y, c->width, c->height);
+                break;
+            }
+            case XCB_CLIENT_MESSAGE: {
+                xcb_client_message_event_t *m = (void *)ev;
+                if (m->type == wm_protocols && m->data.data32[0] == wm_delete) {
+                    fputs("delete\n", stderr);
+                    xcb_disconnect(conn);
+                    return 0;
+                }
+                break;
+            }
+            case XCB_FOCUS_IN:
+                fputs("focus-in\n", stderr);
+                break;
+            default:
+                break;
+            }
+            free(ev);
+        }
+        if (xcb_connection_has_error(conn))
+            return 1;
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(fd, &rfds);
+        struct timeval tv = { 0, 50000 };
+        select(fd + 1, &rfds, NULL, NULL, &tv);
+        elapsed += 50;
+        if (unmap_after && elapsed >= unmap_after) {
+            xcb_unmap_window(conn, win);
+            xcb_flush(conn);
+            unmap_after = 0;
+        }
+        if (exit_after && elapsed >= exit_after)
+            return 0;
+    }
+}

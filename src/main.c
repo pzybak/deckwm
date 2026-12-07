@@ -1,24 +1,41 @@
 #include "log.h"
+#include "loop.h"
+#include "wm.h"
 
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/wait.h>
 #include <unistd.h>
-#include <xcb/xcb.h>
+
+static int signal_fd = -1;
 
 static void usage(FILE *out)
 {
     fputs("usage: deckwm [--version] [--debug]\n", out);
 }
 
+static void on_signal(void *data, int fd, short revents)
+{
+    struct signalfd_siginfo si;
+    while (read(fd, &si, sizeof si) == (ssize_t)sizeof si) {
+        if (si.ssi_signo == SIGCHLD) {
+            while (waitpid(-1, NULL, WNOHANG) > 0)
+                ;
+            continue;
+        }
+        log_info("received signal %u, exiting", si.ssi_signo);
+        loop_quit(wm.loop, 0);
+    }
+}
+
 /* Block the signals we handle so they arrive through signalfd instead of
  * interrupting the event loop at arbitrary points. */
-static int setup_signalfd(void)
+static int setup_signals(void)
 {
     sigset_t mask;
     sigemptyset(&mask);
@@ -28,7 +45,10 @@ static int setup_signalfd(void)
     sigaddset(&mask, SIGCHLD);
     if (sigprocmask(SIG_BLOCK, &mask, NULL) < 0)
         return -1;
-    return signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
+    signal_fd = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (signal_fd < 0)
+        return -1;
+    return loop_add_fd(wm.loop, signal_fd, POLLIN, on_signal, NULL);
 }
 
 int main(int argc, char **argv)
@@ -48,58 +68,20 @@ int main(int argc, char **argv)
         }
     }
 
-    xcb_connection_t *conn = xcb_connect(NULL, NULL);
-    if (xcb_connection_has_error(conn)) {
-        log_error("cannot connect to X display %s",
-                  getenv("DISPLAY") ? getenv("DISPLAY") : "(unset)");
-        xcb_disconnect(conn);
+    if (wm_init(NULL) < 0) {
+        wm_fini();
         return EXIT_FAILURE;
     }
-
-    int sfd = setup_signalfd();
-    if (sfd < 0) {
-        log_error("signalfd: %s", strerror(errno));
-        xcb_disconnect(conn);
+    if (setup_signals() < 0) {
+        log_error("signal setup: %s", strerror(errno));
+        wm_fini();
         return EXIT_FAILURE;
     }
 
     log_info("started on display %s", getenv("DISPLAY"));
+    int status = loop_run(wm.loop);
 
-    struct pollfd fds[2] = {
-        { .fd = xcb_get_file_descriptor(conn), .events = POLLIN },
-        { .fd = sfd, .events = POLLIN },
-    };
-    bool running = true;
-    int status = EXIT_SUCCESS;
-
-    while (running) {
-        if (poll(fds, 2, -1) < 0) {
-            if (errno == EINTR)
-                continue;
-            log_error("poll: %s", strerror(errno));
-            status = EXIT_FAILURE;
-            break;
-        }
-        if (fds[1].revents & POLLIN) {
-            struct signalfd_siginfo si;
-            while (read(sfd, &si, sizeof si) == (ssize_t)sizeof si) {
-                if (si.ssi_signo == SIGCHLD)
-                    continue; /* child reaping arrives with exec support */
-                log_info("received signal %u, exiting", si.ssi_signo);
-                running = false;
-            }
-        }
-        xcb_generic_event_t *ev;
-        while ((ev = xcb_poll_for_event(conn)))
-            free(ev);
-        if (xcb_connection_has_error(conn)) {
-            log_error("lost connection to X server");
-            status = EXIT_FAILURE;
-            running = false;
-        }
-    }
-
-    close(sfd);
-    xcb_disconnect(conn);
+    close(signal_fd);
+    wm_fini();
     return status;
 }

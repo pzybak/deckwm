@@ -22,15 +22,26 @@ add_project_arguments(
   language : 'c')
 
 xcb = dependency('xcb')
+xcb_icccm = dependency('xcb-icccm')
 
-# Pure model code: no X calls, unit tested without a server.
+# Code without X calls. Linked into the unit tests as well as deckwm.
 core_inc = include_directories('src')
-core_src = files()
+core_deps = []
+core_src = files(
+  'src/log.c',
+  'src/loop.c',
+)
+
+wm_src = files(
+  'src/atoms.c',
+  'src/main.c',
+  'src/wm.c',
+)
 
 deckwm = executable('deckwm',
-  core_src + files('src/main.c', 'src/log.c'),
+  core_src + wm_src,
   include_directories : core_inc,
-  dependencies : [xcb],
+  dependencies : core_deps + [xcb, xcb_icccm],
   install : true)
 
 subdir('tests')
