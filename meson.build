@@ -47,7 +47,8 @@ default_config_c = custom_target('default_config',
 
 # Code without X calls. Linked into the unit tests as well as deckwm.
 core_inc = include_directories('src')
-core_deps = [cc.find_library('m'), xkbcommon]
+core_deps = [cc.find_library('m'), xkbcommon,
+  dependency('freetype2'), dependency('harfbuzz'), dependency('fontconfig')]
 core_src = files(
   'src/buf.c',
   'src/config.c',
@@ -56,6 +57,7 @@ core_src = files(
   'src/json.c',
   'src/log.c',
   'src/loop.c',
+  'src/text.c',
   'src/tree.c',
   'src/words.c',
 )

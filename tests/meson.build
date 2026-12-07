@@ -6,6 +6,7 @@ unit_tests = {
   'config' : files('unit/test_config.c'),
   'tree' : files('unit/test_tree.c'),
   'grid' : files('unit/test_grid.c'),
+  'text' : files('unit/test_text.c'),
 }
 
 foreach name, src : unit_tests
