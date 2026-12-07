@@ -57,6 +57,9 @@ void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *
                const struct bar_input *in, deco_measure_fn measure, void *mctx,
                int *tray_x, int *tray_y);
 
+/* Wi-Fi signal as 0-4 bars, or -1 when offline or unknown. */
+int bar_wifi_level(const struct status *st);
+
 /* Label and value of one field ("BAT", "74% ▼3h12"). Returns true if the
  * value is alerting (low battery, muted mic, hot CPU, ...). Empty label
  * and value mean the field has nothing to show. */

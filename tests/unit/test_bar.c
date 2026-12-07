@@ -54,13 +54,26 @@ TEST(field_text)
     snprintf(st.wifi.iface, sizeof st.wifi.iface, "wlan0");
     bar_field_text(BF_WIFI, &in, l, sizeof l, v, sizeof v);
     CHECK_EQ_STR(l, "wlan0");
-    CHECK_EQ_STR(v, "-61dBm \xe2\x96\xb2" "12k \xe2\x96\xbc" "340k");
+    CHECK_EQ_STR(v, "\xe2\x96\xb2" "12k \xe2\x96\xbc" "340k");
+    /* Signal is a 0-4 bar meter. */
+    CHECK_EQ_INT(bar_wifi_level(&st), 3);
+    st.wifi.signal_dbm = -50;
+    CHECK_EQ_INT(bar_wifi_level(&st), 4);
+    st.wifi.signal_dbm = -82;
+    CHECK_EQ_INT(bar_wifi_level(&st), 1);
+    st.wifi.signal_dbm = 0;
+    st.wifi.quality = 60;
+    CHECK_EQ_INT(bar_wifi_level(&st), 3);
+    st.wifi.quality = -1;
+    CHECK_EQ_INT(bar_wifi_level(&st), -1);
+    st.wifi.signal_dbm = -61;
     snprintf(st.wifi.ssid, sizeof st.wifi.ssid, "chiba");
     bar_field_text(BF_WIFI, &in, l, sizeof l, v, sizeof v);
     CHECK_EQ_STR(l, "chiba");
     st.wifi.connected = false;
     CHECK(bar_field_text(BF_WIFI, &in, l, sizeof l, v, sizeof v));
     CHECK_EQ_STR(v, "OFFLINE");
+    CHECK_EQ_INT(bar_wifi_level(&st), -1);
     st.volume_known = true;
     st.volume_percent = 64;
     bar_field_text(BF_VOLUME, &in, l, sizeof l, v, sizeof v);
@@ -129,14 +142,28 @@ TEST(stacked_side_bar)
     snprintf(st.wifi.iface, sizeof st.wifi.iface, "wlan0");
     struct bar_fields f = { { BF_GRID, BF_WIFI, BF_BATTERY, BF_CLOCK }, 4 };
     int w = bar_thickness(t, &M, BAR_LEFT, &f, measure, NULL);
-    CHECK_EQ_INT(w, 60 + 6 + 1); /* "-61dBm" plus padding and the rule */
+    CHECK_EQ_INT(w, 50 + 6 + 1); /* "▼340k" plus padding and the rule */
     struct deco d = { 0 };
     int tx, ty;
     bar_build(&d, t, &M, BAR_LEFT, (struct rect){ 0, 0, w, 1080 }, &f, &in, measure, NULL,
               &tx, &ty);
-    /* Wi-Fi wraps into one value per line. */
-    const struct deco_op *dbm = find(&d, "-61dBm"), *up = find(&d, "\xe2\x96\xb2");
-    CHECK(dbm && up && up->r.y > dbm->r.y);
+    /* Wi-Fi: name, then the signal meter (three of four bars lit), then
+     * one traffic reading per line. */
+    CHECK(find(&d, "dBm") == NULL);
+    const struct deco_op *name = find(&d, "wlan0"), *up = find(&d, "\xe2\x96\xb2");
+    CHECK(name && up && up->r.y > name->r.y + 20);
+    int lit = 0, unlit = 0;
+    for (size_t i = 0; i < d.n; i++) {
+        const struct deco_op *op = &d.ops[i];
+        if (op->type != DOP_RECT || !name || op->r.y < name->r.y || op->r.y > up->r.y)
+            continue;
+        if (op->r.w < 6 && op->r.h > 2) {
+            if (op->color == t->bar_text) lit++;
+            else if (op->color == t->bar_label) unlit++;
+        }
+    }
+    CHECK_EQ_INT(lit, 3);
+    CHECK_EQ_INT(unlit, 1);
     /* Nothing is wider than the bar. */
     for (size_t i = 0; i < d.n; i++)
         if (d.ops[i].type == DOP_TEXT)
@@ -145,9 +172,9 @@ TEST(stacked_side_bar)
     const struct deco_op *clock = find(&d, "00:00"), *secs = find(&d, ":00");
     CHECK(clock && clock->r.y > 1000);
     CHECK(secs && secs != clock && secs->r.y > clock->r.y);
-    /* Text is centered: "BAT" (30 px) in a 66 px interior starts at 18. */
+    /* Text is centered: "BAT" (30 px) in a 56 px interior starts at 13. */
     const struct deco_op *bat = find(&d, "BAT");
-    CHECK(bat && bat->r.x == (66 - 30) / 2);
+    CHECK(bat && bat->r.x == (56 - 30) / 2);
     deco_free(&d);
 }
 
