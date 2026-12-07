@@ -18,7 +18,9 @@ client_field() {
 }
 root_child() { [ "$(frame_of "$1")" = "$(xwininfo -root | awk '/Window id:/ { print $4 }')" ]; }
 
-start_wm
+# deckwm's own bar is off here so dock struts can be checked alone.
+printf 'bar position none\n' >"$DECKWM_TEST_TMP/cfg"
+start_wm -c "$DECKWM_TEST_TMP/cfg"
 
 # --- PID comes from XRes even without _NET_WM_PID.
 spawn_client main --class Main --no-pid
@@ -116,7 +118,7 @@ root_child "$main_WIN" || fail "window still in a frame after exit"
 win_mapped "$main_WIN" || fail "window unmapped after exit"
 
 # --- A crash (SIGKILL) loses nothing: the save-set reparents windows.
-start_wm
+start_wm -c "$DECKWM_TEST_TMP/cfg"
 wait_for_log "managed $main_WIN" || fail "window not re-adopted"
 kill -9 "$WM_PID"
 wait "$WM_PID" 2>/dev/null

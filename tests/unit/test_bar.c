@@ -1,0 +1,179 @@
+#include "bar.h"
+#include "config.h"
+#include "test.h"
+
+#include <stdlib.h>
+
+static int measure(void *ctx, const char *s)
+{
+    int n = 0;
+    for (; *s; s++)
+        if ((*s & 0xC0) != 0x80)
+            n++;
+    return n * 10;
+}
+
+static struct status st;
+static struct theme *t;
+static const struct bar_metrics M = { .pad = 6, .ascent = 14, .line = 20, .border = 1 };
+
+static struct bar_input input(void)
+{
+    struct bar_input in = { .st = &st, .coords = "4,3", .name = "comms", .seconds = true,
+                            .now = 0 };
+    for (int i = 0; i < 9; i++)
+        in.cells[i] = CELL_EMPTY;
+    in.cells[4] = CELL_CURRENT;
+    in.cells[1] = CELL_WINDOWS;
+    in.cells[5] = CELL_ALERT;
+    in.cells[0] = CELL_OUT;
+    return in;
+}
+
+static const struct deco_op *find(const struct deco *d, const char *needle)
+{
+    for (size_t i = 0; i < d->n; i++)
+        if (d->ops[i].type == DOP_TEXT && strstr(deco_text(d, &d->ops[i]), needle))
+            return &d->ops[i];
+    return NULL;
+}
+
+TEST(field_text)
+{
+    struct bar_input in = input();
+    char l[64], v[64];
+    st.bat = (struct battery){ .present = true, .percent = 74, .state = BAT_DISCHARGING,
+                               .minutes_left = 192 };
+    CHECK(!bar_field_text(BF_BATTERY, &in, l, sizeof l, v, sizeof v));
+    CHECK_EQ_STR(l, "BAT");
+    CHECK_EQ_STR(v, "74% \xe2\x96\xbc" "3h12");
+    st.bat.percent = 9;
+    CHECK(bar_field_text(BF_BATTERY, &in, l, sizeof l, v, sizeof v)); /* low: alert */
+    st.wifi = (struct wifi){ .present = true, .connected = true, .signal_dbm = -61,
+                             .rx_kbs = 340, .tx_kbs = 12 };
+    snprintf(st.wifi.iface, sizeof st.wifi.iface, "wlan0");
+    bar_field_text(BF_WIFI, &in, l, sizeof l, v, sizeof v);
+    CHECK_EQ_STR(l, "wlan0");
+    CHECK_EQ_STR(v, "-61dBm \xe2\x96\xb2" "12k \xe2\x96\xbc" "340k");
+    snprintf(st.wifi.ssid, sizeof st.wifi.ssid, "chiba");
+    bar_field_text(BF_WIFI, &in, l, sizeof l, v, sizeof v);
+    CHECK_EQ_STR(l, "chiba");
+    st.wifi.connected = false;
+    CHECK(bar_field_text(BF_WIFI, &in, l, sizeof l, v, sizeof v));
+    CHECK_EQ_STR(v, "OFFLINE");
+    st.volume_known = true;
+    st.volume_percent = 64;
+    bar_field_text(BF_VOLUME, &in, l, sizeof l, v, sizeof v);
+    CHECK_EQ_STR(v, "64%");
+    st.muted = true;
+    st.mic_muted = true;
+    bar_field_text(BF_VOLUME, &in, l, sizeof l, v, sizeof v);
+    CHECK_EQ_STR(v, "MUTE MIC OFF");
+    in.now = 12 * 3600 + 34 * 60 + 56;
+    setenv("TZ", "UTC", 1);
+    bar_field_text(BF_CLOCK, &in, l, sizeof l, v, sizeof v);
+    CHECK_EQ_STR(v, "12:34:56");
+    in.seconds = false;
+    bar_field_text(BF_CLOCK, &in, l, sizeof l, v, sizeof v);
+    CHECK_EQ_STR(v, "12:34");
+    st.bat.present = false;
+    bar_field_text(BF_BATTERY, &in, l, sizeof l, v, sizeof v);
+    CHECK_EQ_STR(v, ""); /* desktops: the field disappears */
+}
+
+TEST(horizontal_layout)
+{
+    struct bar_input in = input();
+    st.bat = (struct battery){ .present = true, .percent = 74, .state = BAT_DISCHARGING,
+                               .minutes_left = 192 };
+    st.wifi = (struct wifi){ .present = true, .connected = true, .signal_dbm = -61 };
+    snprintf(st.wifi.iface, sizeof st.wifi.iface, "wlan0");
+    struct bar_fields f = { { BF_GRID, BF_WIFI, BF_BATTERY, BF_CLOCK, BF_TRAY }, 5 };
+    int h = bar_thickness(t, &M, BAR_TOP, &f, measure, NULL);
+    CHECK_EQ_INT(h, 20 + 12 + 1);
+    in.tray_count = 2;
+    in.tray_icon = 20;
+    struct deco d = { 0 };
+    int tx, ty;
+    bar_build(&d, t, &M, BAR_TOP, (struct rect){ 0, 0, 1920, h }, &f, &in, measure, NULL,
+              &tx, &ty);
+    const struct deco_op *coords = find(&d, "4,3"), *name = find(&d, "comms");
+    const struct deco_op *clock = find(&d, "00:00:00");
+    CHECK(coords && name && clock);
+    /* The clock ends just before the tray, which ends at the right pad. */
+    CHECK(clock && clock->r.x + 80 == tx - 6);
+    CHECK_EQ_INT(tx + 2 * 26 - 6, 1920 - 6);
+    CHECK(ty >= 0 && ty + 20 <= h);
+    /* Minimap: 1 out-of-grid cell draws nothing, the alert cell is
+     * magenta-or-alert, the current one bright. */
+    int alert = 0, bright = 0;
+    for (size_t i = 0; i < d.n; i++) {
+        if (d.ops[i].type != DOP_RECT)
+            continue;
+        if (d.ops[i].color == t->alert && d.ops[i].r.w > 2 && d.ops[i].r.h > 2)
+            alert++;
+        if (d.ops[i].color == t->bar_text && d.ops[i].r.h > 2 && d.ops[i].r.w < 100)
+            bright++;
+    }
+    CHECK(alert >= 1);
+    CHECK(bright >= 1);
+    deco_free(&d);
+}
+
+TEST(stacked_side_bar)
+{
+    struct bar_input in = input();
+    st.bat = (struct battery){ .present = true, .percent = 74, .state = BAT_DISCHARGING,
+                               .minutes_left = 192 };
+    st.wifi = (struct wifi){ .present = true, .connected = true, .signal_dbm = -61 };
+    snprintf(st.wifi.iface, sizeof st.wifi.iface, "wlan0");
+    struct bar_fields f = { { BF_GRID, BF_WIFI, BF_BATTERY, BF_CLOCK }, 4 };
+    int w = bar_thickness(t, &M, BAR_LEFT, &f, measure, NULL);
+    CHECK(w >= 80 && w <= 100);
+    struct deco d = { 0 };
+    int tx, ty;
+    bar_build(&d, t, &M, BAR_LEFT, (struct rect){ 0, 0, w, 1080 }, &f, &in, measure, NULL,
+              &tx, &ty);
+    /* Wi-Fi wraps into one value per line. */
+    const struct deco_op *dbm = find(&d, "-61dBm"), *up = find(&d, "\xe2\x96\xb2");
+    CHECK(dbm && up && up->r.y > dbm->r.y);
+    /* Nothing is wider than the bar. */
+    for (size_t i = 0; i < d.n; i++)
+        if (d.ops[i].type == DOP_TEXT)
+            CHECK(d.ops[i].r.x + d.ops[i].r.w <= w);
+    /* The clock is at the bottom. */
+    const struct deco_op *clock = find(&d, "00:00:00");
+    CHECK(clock && clock->r.y > 1000);
+    deco_free(&d);
+}
+
+TEST(config_directives)
+{
+    struct config *c = config_load_string("", "t");
+    CHECK_EQ_INT(c->bar.side, BAR_TOP);
+    CHECK_EQ_INT(c->bar.nfields, 6);
+    CHECK(c->bar.seconds);
+    config_free(c);
+    c = config_load_string("bar position bottom\nbar fields grid cpu clock\nbar seconds no\n"
+                           "output HDMI-1 bar left\ntray nm-applet original\nbar fields sparkle\n",
+                           "t");
+    CHECK_EQ_INT(c->bar.side, BAR_BOTTOM);
+    CHECK_EQ_INT(c->bar.nfields, 0); /* the bad line replaced the list */
+    CHECK(!c->bar.seconds);
+    CHECK_EQ_INT(c->noutputs, 1);
+    CHECK_EQ_INT(c->outputs[0].bar_side, BAR_LEFT);
+    CHECK_EQ_INT(c->bar.ntray_original, 1);
+    CHECK_EQ_INT(c->nerrors, 1);
+    config_free(c);
+}
+
+int main(void)
+{
+    t = theme_fallback();
+    RUN(field_text);
+    RUN(horizontal_layout);
+    RUN(stacked_side_bar);
+    RUN(config_directives);
+    theme_free(t);
+    return test_summary();
+}

@@ -4,6 +4,7 @@
 #define DECKWM_OUTPUT_H
 
 #include "client.h"
+#include "deco.h"
 #include "list.h"
 #include "tree.h"
 
@@ -28,6 +29,10 @@ struct output {
     struct deco_metrics deco;
     struct layout_params lp;
     int pad, chamfer;
+    /* The bar on this output. */
+    int bar_side;               /* enum bar_side */
+    struct rect bar_rect;       /* empty when there is no bar */
+    struct deco bar;            /* drawing operations, rebuilt on change */
 };
 
 /* Query RandR, create outputs and give each one a node. */

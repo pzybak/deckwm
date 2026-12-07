@@ -45,6 +45,7 @@ struct wm {
     struct status status;           /* battery, Wi-Fi, volume, ... */
     struct status_sampler sampler;
     struct loop_timer *status_timer;
+    struct loop_timer *clock_timer;
     bool focus_follows_mouse;
     /* EnterNotify events older than this request were caused by our own
      * layout changes, not by the pointer moving, and are ignored. */
@@ -107,6 +108,9 @@ void wm_send_configure_notify(struct client *c);
 
 /* The node a client lives on. */
 struct node *client_node(const struct client *c);
+
+/* Something the bar shows changed: rebuild bars and redraw. */
+void wm_bars_changed(void);
 
 /* Load the configured theme and work out sizes and fonts per output. */
 void wm_apply_theme(void);

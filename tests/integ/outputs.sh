@@ -7,7 +7,10 @@ o() { $DECKWM_MSG -f "$1" get_outputs; }
 x_of() { win_geom "$(frame_of "$1")" | cut -d' ' -f1; }
 mon() { "$DECKWM_TESTCLIENT" --send "$@" || fail "monitor change failed: $*"; }
 
-start_wm
+# The bar is off so dock struts per output can be checked alone (bars on
+# several outputs are covered in bar.sh).
+printf 'bar position none\n' >"$DECKWM_TEST_TMP/cfg"
+start_wm -c "$DECKWM_TEST_TMP/cfg"
 mon monitor-add L 1920x1080+0+0 309x174      # 14" 1080p laptop panel
 mon monitor-add R 960x1080+1920+0 254x286
 wait_until sh -c "[ \"\$($DECKWM_MSG -n outputs get_outputs)\" = 2 ]" || fail "two outputs"

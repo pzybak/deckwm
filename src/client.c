@@ -498,6 +498,7 @@ void client_set_urgent(struct client *c, bool on)
     c->urgent = on;
     client_update_net_wm_state(c);
     wm_frame_damaged(c);
+    wm_bars_changed(); /* the minimap shows urgent nodes */
     log_debug("0x%08x urgent=%d", c->win, on);
 }
 

@@ -19,7 +19,7 @@ expect_eq "$(q tree.children.0.class),$(q tree.children.1.class),$(q tree.childr
 # Gaps: 8px at the edges and between frames.
 fa=$(frame_of "$a_WIN")
 fb=$(frame_of "$b_WIN")
-expect_eq "$(win_geom "$fa" | cut -d' ' -f1,2)" "8 8" "first frame offset"
+expect_eq "$(win_geom "$fa" | cut -d' ' -f1,2)" "8 $(($(wa y) + 8))" "first frame offset"
 gap=$(( $(x_of "$fb") - $(x_of "$fa") - $(win_geom "$fa" | cut -d' ' -f3) ))
 expect_eq "$gap" 8 "gap between frames"
 

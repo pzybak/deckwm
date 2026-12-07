@@ -160,10 +160,58 @@ static int hold_selection(const char *name)
         pause();
 }
 
+/* --tray-icon CLASS RRGGBB: dock a solid-colored icon in the system tray
+ * like nm-applet would, print its window id, and wait. */
+static int tray_icon(const char *cls, const char *hex)
+{
+    conn = xcb_connect(NULL, NULL);
+    if (xcb_connection_has_error(conn))
+        return 1;
+    xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(conn)).data;
+    xcb_window_t win = xcb_generate_id(conn);
+    uint32_t vals[] = { (uint32_t)strtoul(hex, NULL, 16), XCB_EVENT_MASK_STRUCTURE_NOTIFY };
+    xcb_create_window(conn, XCB_COPY_FROM_PARENT, win, scr->root, 0, 0, 22, 22, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, vals);
+    size_t cl = strlen(cls);
+    char wmclass[128];
+    memcpy(wmclass, cls, cl + 1);
+    memcpy(wmclass + cl + 1, cls, cl + 1);
+    xcb_icccm_set_wm_class(conn, win, (uint32_t)(cl * 2 + 2), wmclass);
+    uint32_t info[2] = { 0, 1 }; /* version 0, XEMBED_MAPPED */
+    xcb_atom_t xi = atom("_XEMBED_INFO");
+    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win, xi, xi, 32, 2, info);
+    xcb_get_selection_owner_reply_t *r = xcb_get_selection_owner_reply(
+        conn, xcb_get_selection_owner(conn, atom("_NET_SYSTEM_TRAY_S0")), NULL);
+    xcb_window_t owner = r ? r->owner : XCB_NONE;
+    free(r);
+    if (!owner) {
+        fputs("testclient: no system tray\n", stderr);
+        return 1;
+    }
+    xcb_client_message_event_t ev = {
+        .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = owner,
+        .type = atom("_NET_SYSTEM_TRAY_OPCODE"),
+        .data.data32 = { XCB_CURRENT_TIME, 0 /* REQUEST_DOCK */, win },
+    };
+    xcb_send_event(conn, 0, owner, XCB_EVENT_MASK_NO_EVENT, (const char *)&ev);
+    xcb_flush(conn);
+    printf("0x%08x\n", win);
+    fflush(stdout);
+    for (;;) {
+        xcb_generic_event_t *e = xcb_wait_for_event(conn);
+        if (!e)
+            return 0;
+        free(e);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--send"))
         return send_message(argc - 2, argv + 2);
+    if (argc == 4 && !strcmp(argv[1], "--tray-icon"))
+        return tray_icon(argv[2], argv[3]);
     if (argc == 5 && !strcmp(argv[1], "--pixel"))
         return ppm_pixel(argv[2], atoi(argv[3]), atoi(argv[4]));
     if (argc == 3 && !strcmp(argv[1], "--hold-selection"))

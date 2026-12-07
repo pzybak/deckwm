@@ -1,0 +1,400 @@
+#include "bar.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define UP "\xe2\x96\xb2"       /* ▲ */
+#define DOWN "\xe2\x96\xbc"     /* ▼ */
+
+static const char *const field_names[BF_COUNT] = {
+    "grid", "cpu", "mem", "disk", "temp", "wifi", "vpn", "battery", "volume",
+    "brightness", "notifications", "clock", "tray",
+};
+
+bool bar_field_from_name(const char *s, enum bar_field *out)
+{
+    for (int i = 0; i < BF_COUNT; i++)
+        if (!strcmp(s, field_names[i])) {
+            *out = (enum bar_field)i;
+            return true;
+        }
+    return false;
+}
+
+bool bar_side_from_name(const char *s, enum bar_side *out)
+{
+    static const char *const sides[] = { "top", "bottom", "left", "right", "none" };
+    for (int i = 0; i < 5; i++)
+        if (!strcmp(s, sides[i])) {
+            *out = (enum bar_side)i;
+            return true;
+        }
+    return false;
+}
+
+static void rate(char *out, size_t len, double kbs)
+{
+    if (kbs < 1000)
+        snprintf(out, len, "%.0fk", kbs);
+    else
+        snprintf(out, len, "%.1fM", kbs / 1024);
+}
+
+bool bar_field_text(enum bar_field f, const struct bar_input *in, char *label, size_t llen,
+                    char *value, size_t vlen)
+{
+    const struct status *st = in->st;
+    *label = *value = '\0';
+    switch (f) {
+    case BF_GRID:
+        snprintf(label, llen, "%s", in->coords ? in->coords : "");
+        snprintf(value, vlen, "%s", in->name ? in->name : "");
+        return false;
+    case BF_CPU:
+        snprintf(label, llen, "CPU");
+        snprintf(value, vlen, "%02.0f%%", st->cpu_percent);
+        return st->cpu_percent >= 90;
+    case BF_MEM:
+        if (!st->mem_total_kb)
+            return false;
+        snprintf(label, llen, "MEM");
+        double used = 100.0 * (double)(st->mem_total_kb - st->mem_avail_kb) /
+                      (double)st->mem_total_kb;
+        snprintf(value, vlen, "%02.0f%%", used);
+        return used >= 90;
+    case BF_DISK: {
+        if (!st->disk_total_kb)
+            return false;
+        snprintf(label, llen, "DSK");
+        double pct = 100.0 * (double)(st->disk_total_kb - st->disk_free_kb) /
+                     (double)st->disk_total_kb;
+        snprintf(value, vlen, "%02.0f%%", pct);
+        return pct >= 95;
+    }
+    case BF_TEMP:
+        if (st->temp_c < 0)
+            return false;
+        snprintf(label, llen, "TMP");
+        snprintf(value, vlen, "%.0f\xc2\xb0" "C", st->temp_c);
+        return st->temp_c >= 85;
+    case BF_WIFI: {
+        const struct wifi *w = &st->wifi;
+        if (!w->present)
+            return false;
+        snprintf(label, llen, "%s", w->ssid[0] ? w->ssid : w->iface);
+        if (!w->connected) {
+            snprintf(value, vlen, "OFFLINE");
+            return true;
+        }
+        char rx[16], tx[16];
+        rate(rx, sizeof rx, w->rx_kbs);
+        rate(tx, sizeof tx, w->tx_kbs);
+        if (w->signal_dbm)
+            snprintf(value, vlen, "%ddBm " UP "%s " DOWN "%s", w->signal_dbm, tx, rx);
+        else
+            snprintf(value, vlen, UP "%s " DOWN "%s", tx, rx);
+        return w->signal_dbm && w->signal_dbm < -80;
+    }
+    case BF_VPN:
+        snprintf(label, llen, "VPN");
+        snprintf(value, vlen, "%s", st->vpn[0] ? st->vpn : "OFF");
+        return false;
+    case BF_BATTERY: {
+        const struct battery *b = &st->bat;
+        if (!b->present)
+            return false;
+        snprintf(label, llen, "BAT");
+        const char *arrow = b->state == BAT_CHARGING ? UP : b->state == BAT_DISCHARGING ? DOWN : "=";
+        if (b->minutes_left >= 0 && b->state != BAT_FULL)
+            snprintf(value, vlen, "%d%% %s%dh%02d", b->percent, arrow, b->minutes_left / 60,
+                     b->minutes_left % 60);
+        else
+            snprintf(value, vlen, "%d%% %s", b->percent, arrow);
+        return b->state == BAT_DISCHARGING && b->percent <= 15;
+    }
+    case BF_VOLUME:
+        snprintf(label, llen, "VOL");
+        if (!st->volume_known)
+            snprintf(value, vlen, "--");
+        else if (st->muted)
+            snprintf(value, vlen, "MUTE");
+        else
+            snprintf(value, vlen, "%d%%", st->volume_percent);
+        if (st->mic_muted)
+            snprintf(value + strlen(value), vlen - strlen(value), " MIC OFF");
+        return false;
+    case BF_BRIGHTNESS:
+        if (st->backlight_percent < 0)
+            return false;
+        snprintf(label, llen, "BRI");
+        snprintf(value, vlen, "%d%%", st->backlight_percent);
+        return false;
+    case BF_NOTIFY:
+        snprintf(label, llen, "MSG");
+        if (in->dnd)
+            snprintf(value, vlen, "DND%s", in->notify_count ? "+" : "");
+        else
+            snprintf(value, vlen, "%d", in->notify_count);
+        return in->notify_count > 0 && !in->dnd;
+    case BF_CLOCK: {
+        time_t t = (time_t)in->now;
+        struct tm tm;
+        localtime_r(&t, &tm);
+        strftime(value, vlen, in->seconds ? "%H:%M:%S" : "%H:%M", &tm);
+        if (in->date) {
+            char d[16];
+            strftime(d, sizeof d, "%a %d", &tm);
+            for (char *p = d; *p; p++)
+                if (*p >= 'a' && *p <= 'z')
+                    *p = (char)(*p - 32);
+            snprintf(label, llen, "%s", d);
+        }
+        return false;
+    }
+    case BF_TRAY:
+    case BF_COUNT:
+        break;
+    }
+    return false;
+}
+
+/* ---------- drawing ---------- */
+
+static void push_rect(struct deco *d, int x, int y, int w, int h, uint32_t c)
+{
+    if (w <= 0 || h <= 0 || c == THEME_NONE)
+        return;
+    if (d->n == d->cap) {
+        size_t cap = d->cap ? d->cap * 2 : 64;
+        struct deco_op *a = realloc(d->ops, cap * sizeof *a);
+        if (!a)
+            return;
+        d->ops = a;
+        d->cap = cap;
+    }
+    d->ops[d->n++] = (struct deco_op){ .type = DOP_RECT, .color = c, .r = { x, y, w, h } };
+}
+
+static void push_text(struct deco *d, const char *s, int x, int baseline, int clip, uint32_t c)
+{
+    if (!*s || clip <= 0)
+        return;
+    if (d->n == d->cap) {
+        size_t cap = d->cap ? d->cap * 2 : 64;
+        struct deco_op *a = realloc(d->ops, cap * sizeof *a);
+        if (!a)
+            return;
+        d->ops = a;
+        d->cap = cap;
+    }
+    d->ops[d->n++] = (struct deco_op){ .type = DOP_TEXT, .color = c, .r = { x, baseline, clip, 0 },
+                                       .text = d->strings.len };
+    buf_append(&d->strings, s, strlen(s) + 1);
+}
+
+static void minimap(struct deco *d, const struct theme *t, const struct bar_input *in,
+                    int x, int y, int cw, int ch, int gapx)
+{
+    for (int i = 0; i < 9; i++) {
+        int cx = x + (i % 3) * (cw + gapx), cy = y + (i / 3) * (ch + gapx);
+        switch (in->cells[i]) {
+        case CELL_OUT:
+            break;
+        case CELL_EMPTY:
+            push_rect(d, cx, cy, cw, 1, t->bar_label);
+            push_rect(d, cx, cy + ch - 1, cw, 1, t->bar_label);
+            push_rect(d, cx, cy, 1, ch, t->bar_label);
+            push_rect(d, cx + cw - 1, cy, 1, ch, t->bar_label);
+            break;
+        case CELL_WINDOWS:
+            push_rect(d, cx, cy, cw, ch, t->bar_label);
+            break;
+        case CELL_CURRENT:
+            push_rect(d, cx, cy, cw, ch, t->bar_text);
+            break;
+        case CELL_ALERT:
+            push_rect(d, cx, cy, cw, ch, t->alert);
+            break;
+        }
+    }
+}
+
+static bool vertical(enum bar_side s)
+{
+    return s == BAR_LEFT || s == BAR_RIGHT;
+}
+
+int bar_thickness(const struct theme *t, const struct bar_metrics *m, enum bar_side side,
+                  const struct bar_fields *f, deco_measure_fn measure, void *mctx)
+{
+    if (side == BAR_NONE)
+        return 0;
+    if (!vertical(side))
+        return m->line + 2 * m->pad + m->border;
+    /* Stacked: wide enough for the widest value we expect ("-61dBm",
+     * "▼340k", "74%", "14:32:07"). */
+    int w = measure(mctx, "-61dBm ");
+    int w2 = measure(mctx, "14:32:07");
+    if (w2 > w)
+        w = w2;
+    return w + 2 * m->pad + m->border;
+}
+
+void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *m,
+               enum bar_side side, struct rect r, const struct bar_fields *f,
+               const struct bar_input *in, deco_measure_fn measure, void *mctx,
+               int *tray_x, int *tray_y)
+{
+    d->n = 0;
+    buf_clear(&d->strings);
+    *tray_x = *tray_y = -1;
+    if (side == BAR_NONE)
+        return;
+    push_rect(d, r.x, r.y, r.w, r.h, t->bar_bg);
+    /* The rule along the edge that faces the windows. */
+    switch (side) {
+    case BAR_TOP: push_rect(d, r.x, r.y + r.h - m->border, r.w, m->border, t->bar_border); break;
+    case BAR_BOTTOM: push_rect(d, r.x, r.y, r.w, m->border, t->bar_border); break;
+    case BAR_LEFT: push_rect(d, r.x + r.w - m->border, r.y, m->border, r.h, t->bar_border); break;
+    case BAR_RIGHT: push_rect(d, r.x, r.y, m->border, r.h, t->bar_border); break;
+    case BAR_NONE: break;
+    }
+    char label[96], value[96];
+
+    if (!vertical(side)) {
+        int inner_y = side == BAR_TOP ? r.y : r.y + m->border;
+        int h = r.h - m->border;
+        int base = inner_y + (h + m->ascent) / 2 - 1;
+        int x = r.x + m->pad;
+        /* Left: the grid. Right: everything else, then the tray. */
+        int right_end = r.x + r.w - m->pad;
+        for (int i = 0; i < f->n; i++) {
+            if (f->f[i] != BF_GRID)
+                continue;
+            int ch = (h - 2 * m->pad - 4) / 3;
+            if (ch < 3)
+                ch = 3;
+            int cw = ch * 2;
+            minimap(d, t, in, x, inner_y + (h - (3 * ch + 4)) / 2, cw, ch, 2);
+            x += 3 * cw + 4 + m->pad * 2;
+            bar_field_text(BF_GRID, in, label, sizeof label, value, sizeof value);
+            push_text(d, label, x, base, right_end - x, t->bar_text);
+            x += measure(mctx, label);
+            if (*value) {
+                push_text(d, t->title_separator, x, base, right_end - x, t->bar_label);
+                x += measure(mctx, t->title_separator);
+                push_text(d, value, x, base, right_end - x, t->bar_text);
+                x += measure(mctx, value);
+            }
+            x += m->pad * 2;
+        }
+        /* Tray goes at the far right. */
+        int tray_w = 0;
+        for (int i = 0; i < f->n; i++)
+            if (f->f[i] == BF_TRAY && in->tray_count > 0)
+                tray_w = in->tray_count * (in->tray_icon + m->pad) ;
+        if (tray_w) {
+            *tray_x = right_end - tray_w + m->pad;
+            *tray_y = inner_y + (h - in->tray_icon) / 2;
+            right_end -= tray_w;
+        }
+        /* Measure the right group, then draw it right-aligned. */
+        int sepw = measure(mctx, t->separator);
+        int total = 0, count = 0;
+        for (int i = 0; i < f->n; i++) {
+            if (f->f[i] == BF_GRID || f->f[i] == BF_TRAY)
+                continue;
+            bar_field_text(f->f[i], in, label, sizeof label, value, sizeof value);
+            if (!*label && !*value)
+                continue;
+            total += (count ? sepw : 0) + measure(mctx, label) + (*label && *value ? measure(mctx, " ") : 0) +
+                     measure(mctx, value);
+            count++;
+        }
+        int rx = right_end - total;
+        if (rx < x)
+            rx = x;
+        count = 0;
+        for (int i = 0; i < f->n; i++) {
+            if (f->f[i] == BF_GRID || f->f[i] == BF_TRAY)
+                continue;
+            bool alert = bar_field_text(f->f[i], in, label, sizeof label, value, sizeof value);
+            if (!*label && !*value)
+                continue;
+            if (count++) {
+                push_text(d, t->separator, rx, base, right_end - rx, t->bar_label);
+                rx += sepw;
+            }
+            if (*label) {
+                push_text(d, label, rx, base, right_end - rx, t->bar_label);
+                rx += measure(mctx, label) + (*value ? measure(mctx, " ") : 0);
+            }
+            push_text(d, value, rx, base, right_end - rx, alert ? t->alert : t->bar_text);
+            rx += measure(mctx, value);
+        }
+        return;
+    }
+
+    /* Stacked side bar: blocks of label then value lines, separated by
+     * rules; the clock sits at the bottom. */
+    int inner_x = side == BAR_LEFT ? r.x : r.x + m->border;
+    int w = r.w - m->border;
+    int x = inner_x + m->pad, clip = w - 2 * m->pad;
+    int y = r.y + m->pad;
+    for (int i = 0; i < f->n; i++) {
+        enum bar_field bf = f->f[i];
+        if (bf == BF_CLOCK || bf == BF_TRAY)
+            continue;
+        if (bf == BF_GRID) {
+            int cw = (clip - 4) / 3;
+            int ch = cw * 3 / 5;
+            minimap(d, t, in, x, y, cw, ch, 2);
+            y += 3 * ch + 4 + m->pad;
+            bar_field_text(BF_GRID, in, label, sizeof label, value, sizeof value);
+            push_text(d, label, x, y + m->ascent, clip, t->bar_text);
+            y += m->line;
+            if (*value) {
+                push_text(d, value, x, y + m->ascent, clip, t->bar_text);
+                y += m->line;
+            }
+        } else {
+            bool alert = bar_field_text(bf, in, label, sizeof label, value, sizeof value);
+            if (!*label && !*value)
+                continue;
+            push_text(d, label, x, y + m->ascent, clip, t->bar_label);
+            y += m->line;
+            /* Long values (Wi-Fi) wrap at spaces into extra lines. */
+            char *save = NULL, *tok = strtok_r(value, " ", &save);
+            while (tok) {
+                push_text(d, tok, x, y + m->ascent, clip, alert ? t->alert : t->bar_text);
+                y += m->line;
+                tok = strtok_r(NULL, " ", &save);
+            }
+        }
+        push_rect(d, inner_x + m->pad / 2, y + m->pad / 2, w - m->pad, 1, t->bar_label);
+        y += m->pad;
+    }
+    int bottom = r.y + r.h - m->pad;
+    for (int i = 0; i < f->n; i++) {
+        if (f->f[i] == BF_CLOCK) {
+            bar_field_text(BF_CLOCK, in, label, sizeof label, value, sizeof value);
+            if (*label) {
+                push_text(d, label, x, bottom - m->line + m->ascent, clip, t->bar_label);
+                bottom -= m->line;
+            }
+            push_text(d, value, x, bottom - m->line + m->ascent, clip, t->bar_text);
+            bottom -= m->line;
+            push_rect(d, inner_x + m->pad / 2, bottom - m->pad / 2, w - m->pad, 1, t->bar_label);
+            bottom -= m->pad;
+        }
+        if (f->f[i] == BF_TRAY && in->tray_count > 0) {
+            /* Icons stack upward above the clock. */
+            int th = in->tray_count * (in->tray_icon + m->pad);
+            *tray_x = inner_x + (w - in->tray_icon) / 2;
+            *tray_y = bottom - th + m->pad;
+            bottom -= th;
+        }
+    }
+}

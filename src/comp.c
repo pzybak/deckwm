@@ -4,6 +4,7 @@
 #include "deco.h"
 #include "json.h"
 #include "text.h"
+#include "tray.h"
 #include "log.h"
 #include "loop.h"
 #include "wm.h"
@@ -59,6 +60,7 @@ static struct {
     GLint max_tex;
     GLuint prog_tex, prog_solid;
     GLint u_tex_screen, u_tex_rect, u_tex_swizzle, u_tex_opaque, u_tex_alpha;
+    GLint u_tex_recolor, u_tex_dark, u_tex_bright;
     GLint u_solid_screen, u_solid_rect, u_solid_color;
     struct list stack;
     bool need_render;
@@ -103,17 +105,27 @@ static const char *vs_src =
     "  v_uv = pos;\n"
     "}\n";
 
+/* recolor: map the icon's brightness onto the theme, dark to bright, so
+ * tray icons look like part of the deck. Colors are premultiplied. */
 static const char *fs_tex_src =
     "precision mediump float;\n"
     "uniform sampler2D tex;\n"
     "uniform int swizzle;\n"
     "uniform int opaque;\n"
     "uniform float alpha;\n"
+    "uniform int recolor;\n"
+    "uniform vec3 dark;\n"
+    "uniform vec3 bright;\n"
     "varying vec2 v_uv;\n"
     "void main() {\n"
     "  vec4 c = texture2D(tex, v_uv);\n"
     "  if (swizzle == 1) c = c.bgra;\n"
     "  if (opaque == 1) c.a = 1.0;\n"
+    "  if (recolor == 1 && c.a > 0.0) {\n"
+    "    float l = dot(c.rgb / c.a, vec3(0.299, 0.587, 0.114));\n"
+    "    l = clamp(l * 1.25, 0.0, 1.0);\n"
+    "    c = vec4(mix(dark, bright, l) * c.a, c.a);\n"
+    "  }\n"
     "  gl_FragColor = c * alpha;\n"
     "}\n";
 
@@ -432,6 +444,9 @@ static bool egl_setup(void)
     comp.u_tex_swizzle = glGetUniformLocation(comp.prog_tex, "swizzle");
     comp.u_tex_opaque = glGetUniformLocation(comp.prog_tex, "opaque");
     comp.u_tex_alpha = glGetUniformLocation(comp.prog_tex, "alpha");
+    comp.u_tex_recolor = glGetUniformLocation(comp.prog_tex, "recolor");
+    comp.u_tex_dark = glGetUniformLocation(comp.prog_tex, "dark");
+    comp.u_tex_bright = glGetUniformLocation(comp.prog_tex, "bright");
     comp.u_solid_screen = glGetUniformLocation(comp.prog_solid, "screen");
     comp.u_solid_rect = glGetUniformLocation(comp.prog_solid, "rect");
     comp.u_solid_color = glGetUniformLocation(comp.prog_solid, "color");
@@ -736,6 +751,17 @@ static void draw_window(struct cwin *w)
     glUniform1i(comp.u_tex_swizzle, comp.use_pixmap ? 0 : 1);
     glUniform1i(comp.u_tex_opaque, w->depth == 32 ? 0 : 1);
     glUniform1f(comp.u_tex_alpha, 1.0f);
+    bool recolor = false;
+    if (wm.theme && tray_is_wrapper(w->id, &recolor) && recolor) {
+        uint32_t d = wm.theme->bar_bg, b = wm.theme->bar_text;
+        glUniform1i(comp.u_tex_recolor, 1);
+        glUniform3f(comp.u_tex_dark, (float)(d >> 16 & 0xff) / 255.0f,
+                    (float)(d >> 8 & 0xff) / 255.0f, (float)(d & 0xff) / 255.0f);
+        glUniform3f(comp.u_tex_bright, (float)(b >> 16 & 0xff) / 255.0f,
+                    (float)(b >> 8 & 0xff) / 255.0f, (float)(b & 0xff) / 255.0f);
+    } else {
+        glUniform1i(comp.u_tex_recolor, 0);
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, w->tex);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, unit_quad);
@@ -768,6 +794,18 @@ static int measure_cb(void *ctx, const char *s)
 
 static struct deco deco_ops;
 
+static void draw_ops(const struct deco *d, struct font *f)
+{
+    for (size_t i = 0; i < d->n; i++) {
+        const struct deco_op *op = &d->ops[i];
+        switch (op->type) {
+        case DOP_RECT: draw_rgb_rect(op->r, op->color); break;
+        case DOP_TRI: draw_tri(op->pts, op->color); break;
+        case DOP_TEXT: draw_text(f, deco_text(d, op), op->r.x, op->r.y, op->r.w, op->color); break;
+        }
+    }
+}
+
 /* Decorations for a framed client, on top of its frame's texture. */
 static void draw_decorations(struct cwin *w)
 {
@@ -794,16 +832,15 @@ static void draw_decorations(struct cwin *w)
         .cols = cols, .rows = rows, .client_w = c->w, .client_h = c->h,
     };
     deco_build(&deco_ops, wm.theme, &m, &in, measure_cb, o->font);
-    for (size_t i = 0; i < deco_ops.n; i++) {
-        const struct deco_op *op = &deco_ops.ops[i];
-        switch (op->type) {
-        case DOP_RECT: draw_rgb_rect(op->r, op->color); break;
-        case DOP_TRI: draw_tri(op->pts, op->color); break;
-        case DOP_TEXT:
-            draw_text(o->font, deco_text(&deco_ops, op), op->r.x, op->r.y, op->r.w, op->color);
-            break;
-        }
-    }
+    draw_ops(&deco_ops, o->font);
+}
+
+static void draw_bars(void)
+{
+    struct output *o;
+    list_for_each(o, &wm.outputs, link)
+        if (o->bar.n && o->font)
+            draw_ops(&o->bar, o->font);
 }
 
 static void draw_background(void)
@@ -866,6 +903,7 @@ static void render(void)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     draw_background();
+    draw_bars();
     struct cwin *w;
     list_for_each(w, &comp.stack, link) {
         if (!w->mapped || w->input_only)

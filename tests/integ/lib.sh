@@ -79,6 +79,20 @@ win_geom() {
         END { print x, y, w, h }'
 }
 
+# wa FIELD: the focused output's work area (x, y, w or h), i.e. the screen
+# minus the bar and any docks.
+wa() {
+    n=$($DECKWM_MSG -n outputs get_outputs)
+    i=0
+    while [ "$i" -lt "$n" ]; do
+        if [ "$($DECKWM_MSG -f outputs.$i.focused get_outputs)" = true ]; then
+            $DECKWM_MSG -f "outputs.$i.workarea.$1" get_outputs
+            return
+        fi
+        i=$((i + 1))
+    done
+}
+
 # frame_of WIN: the window's parent (its deckwm frame).
 frame_of() {
     xwininfo -tree -id "$1" | awk '/Parent window id:/ { print $4 }'

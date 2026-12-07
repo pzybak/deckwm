@@ -57,6 +57,7 @@ core_inc = include_directories('src')
 core_deps = [cc.find_library('m'), xkbcommon,
   dependency('freetype2'), dependency('harfbuzz'), dependency('fontconfig')]
 core_src = files(
+  'src/bar.c',
   'src/buf.c',
   'src/config.c',
   'src/deco.c',
@@ -88,6 +89,7 @@ wm_src = files(
   'src/volume.c',
   'src/wifi.c',
   'src/spawn.c',
+  'src/tray.c',
   'src/wm.c',
 )
 

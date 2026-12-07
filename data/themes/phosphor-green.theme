@@ -49,3 +49,11 @@ alert io 20480
 effect scanlines 0.45
 effect glow 1.4
 effect vignette 0.75
+
+# The bar: panel, values, labels, and the rule along its inner edge.
+color bar.background #010803
+color bar.text #33ff66
+color bar.label #1c8a3a
+color bar.border #33ff66
+# Tray icons are redrawn in the theme's colors.
+tray_recolor yes
