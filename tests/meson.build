@@ -9,11 +9,13 @@ unit_tests = {
   'text' : files('unit/test_text.c'),
 }
 
+lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'
+
 foreach name, src : unit_tests
   exe = executable('test_' + name, src,
     include_directories : include_directories('unit'),
     dependencies : core)
-  test(name, exe, suite : 'unit')
+  test(name, exe, suite : 'unit', env : [lsan_env])
 endforeach
 
 testclient = executable('deckwm-testclient',
@@ -26,6 +28,7 @@ if get_option('integration_tests') and xvfb.found()
   integ_env = [
     'DECKWM_TESTCLIENT=' + testclient.full_path(),
     'DECKWM_MSG=' + deckwm_msg.full_path(),
+    lsan_env,
   ]
   # Screen sizes for tests that need something other than 1920x1080.
   integ_sizes = { 'outputs' : '2880x1080' }

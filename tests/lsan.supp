@@ -1,0 +1,3 @@
+# fontconfig keeps its global configuration and caches for the life of
+# the process by design; they are not deckwm leaks.
+leak:libfontconfig.so
