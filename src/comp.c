@@ -6,6 +6,7 @@
 #include "fx.h"
 #include "gridmap.h"
 #include "laptop.h"
+#include "notifyd.h"
 #include "json.h"
 #include "text.h"
 #include "tray.h"
@@ -777,7 +778,8 @@ static xcb_window_t bypass_candidate(void)
     struct cwin *w;
     /* The console is drawn by us, so it needs compositing even over
      * a fullscreen game or video. */
-    if (deck_is_open() || gridmap_is_open() || laptop_osd_visible())
+    if (deck_is_open() || gridmap_is_open() || laptop_osd_visible() ||
+        notifyd_wants_compositing())
         return XCB_NONE;
     list_for_each_reverse(w, &comp.stack, link) {
         if (!w->mapped || w->input_only)
@@ -813,6 +815,11 @@ static void set_redirect(bool on)
     }
     comp.redirected = on;
     comp.need_render = true;
+}
+
+bool comp_fullscreen_bypassed(void)
+{
+    return comp.active && comp.unredirected_for != XCB_NONE;
 }
 
 static void check_bypass(void)
@@ -1210,6 +1217,11 @@ static void anim_wake(bool on);
 /* The deck console, over everything, sliding down from under the bar. */
 static void draw_overlay(void)
 {
+    /* Notifications above windows, below the console and map. */
+    struct font *nf = NULL;
+    const struct deco *nd = notifyd_ops(&nf);
+    if (nd && nf)
+        draw_ops(nd, nf);
     struct font *f = NULL;
     struct rect r, clip;
     const struct deco *d = deck_ops(&f, &r, &clip);

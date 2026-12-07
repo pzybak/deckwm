@@ -104,6 +104,9 @@ struct config {
     /* The laptop-key readout: `osd position bottom|top|center`, `osd timeout 1500`. */
     int osd_position;           /* enum osd_position */
     int osd_timeout_ms;
+    /* Notifications: `notify position top-right|...`, `notify timeout 5000`. */
+    int notify_corner;          /* enum notify_corner (notify.h) */
+    int notify_timeout_ms;
 
     struct config_var *vars;
     size_t nvars;

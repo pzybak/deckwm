@@ -19,6 +19,8 @@ TMPDIR=$(mktemp -d)
 export DECKWM_TEST_TMP="$TMPDIR"
 export XDG_RUNTIME_DIR="$TMPDIR/run"
 mkdir -m 0700 "$XDG_RUNTIME_DIR"
+# Keep tests off the real session bus; tests that need one start their own.
+unset DBUS_SESSION_BUS_ADDRESS
 
 # Pick a free display number. High numbers avoid any real session (WSLg
 # and desktops use :0).

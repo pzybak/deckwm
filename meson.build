@@ -31,7 +31,8 @@ xcb = dependency('xcb')
 xcb_icccm = dependency('xcb-icccm')
 xcb_res = dependency('xcb-res')
 xcb_randr = dependency('xcb-randr')
-sys_deps = [dependency('libpulse'), dependency('threads')]
+libsystemd = dependency('libsystemd')
+sys_deps = [dependency('libpulse'), dependency('threads'), libsystemd]
 gfx_deps = [
   dependency('egl'),
   dependency('glesv2'),
@@ -66,6 +67,7 @@ core_src = files(
   'src/fx.c',
   'src/grid.c',
   'src/map.c',
+  'src/notify.c',
   'src/osd.c',
   'src/procstat.c',
   'src/status.c',
@@ -90,6 +92,7 @@ wm_src = files(
   'src/ipc.c',
   'src/keys.c',
   'src/laptop.c',
+  'src/notifyd.c',
   'src/main.c',
   'src/output.c',
   'src/query.c',

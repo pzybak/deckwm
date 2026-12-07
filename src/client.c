@@ -4,6 +4,7 @@
 #include "floating.h"
 #include "gridmap.h"
 #include "log.h"
+#include "notifyd.h"
 #include "restart.h"
 #include "wm.h"
 
@@ -449,6 +450,8 @@ void client_raise(struct client *c)
     uint32_t above = XCB_STACK_MODE_ABOVE;
     xcb_configure_window(wm.conn, c->frame ? c->frame : c->win,
                          XCB_CONFIG_WINDOW_STACK_MODE, &above);
+    /* Notification cards stay clickable above raised windows. */
+    notifyd_raise();
 }
 
 /* ---------- state ---------- */

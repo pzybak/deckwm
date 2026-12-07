@@ -629,6 +629,24 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             c->osd_timeout_ms = (int)ms;
         else
             add_error(p, "usage: osd position bottom|top|center | osd timeout 300-10000");
+    } else if (!strcmp(d, "notify")) {
+        /* notify position top-right|top-left|bottom-right|bottom-left | notify timeout MS */
+        static const char *const corners[] = { "top-right", "top-left", "bottom-right",
+                                               "bottom-left" };
+        int corner = -1;
+        for (int i = 0; w.n == 3 && i < 4; i++)
+            if (!strcmp(w.v[2], corners[i]))
+                corner = i;
+        char *end = NULL;
+        long ms = w.n == 3 ? strtol(w.v[2], &end, 10) : -1;
+        if (w.n == 3 && !strcmp(w.v[1], "position") && corner >= 0)
+            c->notify_corner = corner;
+        else if (w.n == 3 && !strcmp(w.v[1], "timeout") && end && !*end && ms >= 1000 &&
+                 ms <= 120000)
+            c->notify_timeout_ms = (int)ms;
+        else
+            add_error(p, "usage: notify position top-right|top-left|bottom-right|bottom-left"
+                         " | notify timeout 1000-120000");
     } else if (!strcmp(d, "console")) {
         /* console width 50% | console width 900px | console rows 8 */
         char *end = NULL;
@@ -762,10 +780,14 @@ static struct config *config_new(void)
     c->console_rows = 8;
     c->osd_position = OSD_BOTTOM;
     c->osd_timeout_ms = 1500;
+    c->notify_corner = 0;       /* top-right */
+    c->notify_timeout_ms = 5000;
     c->font_size = 9;
     /* The agreed default bar: grid, Wi-Fi, battery, volume, clock. */
     c->bar.side = BAR_TOP;
-    static const int def[] = { BF_GRID, BF_WIFI, BF_BATTERY, BF_VOLUME, BF_CLOCK, BF_TRAY };
+    /* MSG only shows when there are missed notifications or DND is on. */
+    static const int def[] = { BF_GRID, BF_NOTIFY, BF_WIFI, BF_BATTERY, BF_VOLUME, BF_CLOCK,
+                               BF_TRAY };
     memcpy(c->bar.fields, def, sizeof def);
     c->bar.nfields = (int)(sizeof def / sizeof *def);
     c->bar.seconds = true;

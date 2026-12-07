@@ -15,8 +15,10 @@ script=tools/theme-shots.sh
 [ "${1:-}" = console ] && script=tools/console-shots.sh
 [ "${1:-}" = map ] && script=tools/map-shots.sh
 [ "${1:-}" = osd ] && script=tools/osd-shots.sh
+[ "${1:-}" = notify ] && script=tools/notify-shots.sh
 SHOTS_OUT=/tmp/shots DECKWM_TESTCLIENT=build/tests/deckwm-testclient \
-    DECKWM_MSG=build/deckwm-msg sh tests/integ/run.sh build/deckwm "$script"
+    DECKWM_MSG=build/deckwm-msg DECKWM_NOTIFY=build/tests/deckwm-notify-test \
+    sh tests/integ/run.sh build/deckwm "$script"
 mkdir -p docs/screenshots
 for f in /tmp/shots/*.ppm; do
     b=$(basename "$f" .ppm)
@@ -25,6 +27,8 @@ for f in /tmp/shots/*.ppm; do
         *-fx-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 0 0 960 540 ;;
         console-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 440 0 1040 480 ;;
         osd-*-display) ;;
+        notify-*-dnd) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 1120 0 800 60 ;;
+        notify-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 1300 0 620 560 ;;
         osd-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 560 880 800 200 ;;
     esac
 done
