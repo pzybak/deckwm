@@ -32,6 +32,9 @@ void comp_handle_event(const xcb_generic_event_t *ev);
  * is counted for :diag (redraws.by). */
 void comp_schedule_from(const char *who);
 #define comp_schedule() comp_schedule_from(__FILE__)
+/* Only this area (root coordinates) changed, e.g. the bar's text. */
+void comp_damage_from(const char *who, int x, int y, int w, int h);
+#define comp_damage(x, y, w, h) comp_damage_from(__FILE__, x, y, w, h)
 
 /* Our own windows the compositor must never draw (e.g. the overlay). */
 bool comp_is_own_window(xcb_window_t win);

@@ -217,3 +217,27 @@ expect_eq "$(pixel 960 541)" 808080 "plain picture"
 cmd jack right
 expect_eq "$(d transition)" false "no slide with effects off"
 stop_wm
+
+# Partial redraws: a window that keeps changing (and the bar, and frame
+# readings) redraw only their part, with every effect on. Afterwards the
+# screen must be exactly what a whole redraw gives.
+if command -v xterm >/dev/null; then
+    theme all 'color focused.border #ffffff' 'color bar.text #ffffff' \
+        'effect scanlines 1' 'effect glow 2' 'effect vignette 1'
+    printf 'theme all\nbar seconds no\n' >"$cfg"
+    start_wm -c "$cfg"
+    xterm -fa Monospace -fs 10 -e sh -c \
+        'i=0; while [ $i -lt 50 ]; do i=$((i + 1)); echo "line $i"; sleep 0.04; done; sleep 600' &
+    sleep 1
+    p0=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
+    sleep 1.5
+    p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
+    [ "$p1" -gt "$p0" ] || fail "no partial redraws while a window changes ($p0 -> $p1)"
+    sleep 1.5   # the output has stopped
+    "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm"
+    cmd screenshot "$DECKWM_TEST_TMP/whole.ppm"
+    cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" ||
+        fail "partial redraws left the screen different from a whole redraw"
+    pkill -x xterm
+    stop_wm
+fi
