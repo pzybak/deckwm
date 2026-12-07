@@ -59,7 +59,7 @@ int main(int argc, char **argv)
     /* Each block holds a title and four sample lines in its own font. */
     int heights[16] = { 0 }, H = 64;
     for (int i = 0; i < nfonts; i++) {
-        struct font *f = font_open(argv[3 + i * 2], px);
+        struct font *f = font_open_visual(argv[3 + i * 2], px);
         heights[i] = f ? (font_height(f) + 6) * 5 + 20 : 40;
         H += heights[i];
         font_close(f);
@@ -81,7 +81,7 @@ int main(int argc, char **argv)
         int block = heights[i];
         fill(buf, W * 4, 0, y0, half - 4, block - 8, 0x010803);
         fill(buf, W * 4, half + 4, y0, W - half - 4, block - 8, 0x06080d);
-        struct font *f = font_open(path, px);
+        struct font *f = font_open_visual(path, px);
         if (!f) {
             y0 += block;
             continue;
