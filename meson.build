@@ -15,6 +15,7 @@ add_project_arguments(
   '-DDECKWM_VERSION="@0@"'.format(meson.project_version()),
   '-DDECKWM_FONT_DIR="@0@"'.format(get_option('prefix') / get_option('datadir') / 'deckwm/fonts'),
   '-DDECKWM_SOURCE_FONT_DIR="@0@"'.format(meson.project_source_root() / 'data/fonts'),
+  '-DDECKWM_SOURCE_DATA_DIR="@0@"'.format(meson.project_source_root() / 'data'),
   '-DDECKWM_THEME_DIR="@0@"'.format(get_option('prefix') / get_option('datadir') / 'deckwm/themes'),
   '-DDECKWM_SOURCE_THEME_DIR="@0@"'.format(meson.project_source_root() / 'data/themes'),
   '-DDECKWM_LIBEXEC_DIR="@0@"'.format(get_option('prefix') / get_option('libexecdir') / 'deckwm'),
@@ -67,7 +68,9 @@ core_deps = [cc.find_library('m'), xkbcommon,
 core_src = files(
   'src/bar.c',
   'src/buf.c',
+  'src/cfgedit.c',
   'src/config.c',
+  'src/distro.c',
   'src/console.c',
   'src/deco.c',
   'src/desktop.c',
@@ -140,6 +143,11 @@ auth_deckwm = executable('auth_deckwm', ['src/auth_deckwm.c', default_config_c] 
 saver_deckwm = executable('saver_deckwm', ['src/saver_deckwm.c', default_config_c] + helper_src,
   dependencies : helper_deps,
   install : true, install_dir : get_option('libexecdir') / 'deckwm')
+
+# The config wizard (deckwm starts it at a login without a config).
+deckwm_setup = executable('deckwm-setup', ['src/setup.c', default_config_c],
+  dependencies : [core, dependency('ncursesw')],
+  install : true)
 
 deckwm_msg = executable('deckwm-msg',
   files('src/buf.c', 'src/ipc_proto.c', 'src/json.c', 'src/msg.c'),

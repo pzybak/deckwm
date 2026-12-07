@@ -6,6 +6,7 @@
 #include "comp.h"
 #include "config.h"
 #include "deck.h"
+#include "desktop.h"
 #include "floating.h"
 #include "gridmap.h"
 #include "keys.h"
@@ -1302,7 +1303,12 @@ static void run_execs(char **cmds, size_t n)
 
 void wm_reload(void)
 {
-    struct config *cfg = wm_load_config(wm.config_path);
+    wm_reload_from(wm.config_path, true);
+}
+
+void wm_reload_from(const char *path, bool run_exec)
+{
+    struct config *cfg = wm_load_config(path);
     if (!cfg) {
         log_error("reload: out of memory, keeping the old config");
         return;
@@ -1315,8 +1321,67 @@ void wm_reload(void)
     wm_apply_theme();
     comp_config_changed();
     wm_arrange();
-    run_execs(cfg->exec_always, cfg->nexec_always);
-    log_info("config reloaded (%zu bindings, %zu errors)", cfg->nbindings, cfg->nerrors);
+    if (run_exec)
+        run_execs(cfg->exec_always, cfg->nexec_always);
+    log_info("config %s (%zu bindings, %zu errors)", run_exec ? "reloaded" : "previewed",
+             cfg->nbindings, cfg->nerrors);
+}
+
+/* "'text'" for sh, with single quotes inside escaped. */
+static void sh_quote(struct buf *b, const char *s)
+{
+    buf_putc(b, '\'');
+    for (; *s; s++) {
+        if (*s == '\'')
+            buf_puts(b, "'\\''");
+        else
+            buf_putc(b, *s);
+    }
+    buf_putc(b, '\'');
+}
+
+/* The first login without a config of your own goes into deckwm-setup,
+ * in a terminal. */
+static void first_run_setup(void)
+{
+    if (wm.config_path || getenv("DECKWM_NO_SETUP"))
+        return;
+    char *user = config_user_path();
+    bool have = !user || access(user, F_OK) == 0;
+    free(user);
+    if (have)
+        return;
+    /* The build tree's copy next to this binary, else the installed one. */
+    char setup[4096] = "deckwm-setup";
+    char self[4096];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n > 0) {
+        self[n] = '\0';
+        char *slash = strrchr(self, '/');
+        if (slash) {
+            snprintf(slash + 1, sizeof self - (size_t)(slash + 1 - self), "deckwm-setup");
+            if (access(self, X_OK) == 0)
+                snprintf(setup, sizeof setup, "%s", self);
+        }
+    }
+    if (!strchr(setup, '/') && !desktop_in_path(setup)) {
+        log_warn("no config, and deckwm-setup is not installed; using the built-in default");
+        return;
+    }
+    struct buf cmd = BUF_INIT;
+    if (desktop_in_path("deckwm-terminal")) {
+        buf_puts(&cmd, "deckwm-terminal");
+    } else {
+        buf_puts(&cmd, "sh ");
+        sh_quote(&cmd, DECKWM_SOURCE_DATA_DIR "/deckwm-terminal");
+    }
+    buf_puts(&cmd, " -e ");
+    sh_quote(&cmd, setup);
+    buf_puts(&cmd, " --first-run");
+    log_info("no config of your own: starting deckwm-setup");
+    if (cmd.data)
+        spawn_shell(cmd.data);
+    buf_free(&cmd);
 }
 
 void wm_run_autostart(bool restarted)
@@ -1324,6 +1389,7 @@ void wm_run_autostart(bool restarted)
     if (!restarted) {
         run_execs(wm.config->exec, wm.config->nexec);
         startup_apply();
+        first_run_setup();
     }
     run_execs(wm.config->exec_always, wm.config->nexec_always);
     boot_start(restarted);

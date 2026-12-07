@@ -18,6 +18,7 @@ script=tools/theme-shots.sh
 [ "${1:-}" = notify ] && script=tools/notify-shots.sh
 [ "${1:-}" = lock ] && script=tools/lock-shots.sh
 [ "${1:-}" = boot ] && script=tools/boot-shots.sh
+[ "${1:-}" = setup ] && script=tools/setup-shots.sh
 SHOTS_OUT=/tmp/shots DECKWM_TESTCLIENT=build/tests/deckwm-testclient \
     DECKWM_MSG=build/deckwm-msg DECKWM_NOTIFY=build/tests/deckwm-notify-test \
     DECKWM_FAKE_LOGIND=build/tests/fake-logind \

@@ -68,6 +68,9 @@ void wm_fini(void);
  * default). Never returns NULL except on out-of-memory. */
 struct config *wm_load_config(const char *path);
 void wm_reload(void);
+/* Load another config file (deckwm-setup's preview); run_exec false
+ * skips exec_always. NULL path: the usual one. */
+void wm_reload_from(const char *path, bool run_exec);
 void wm_run_autostart(bool restarted);
 
 void wm_focus(struct client *c);
