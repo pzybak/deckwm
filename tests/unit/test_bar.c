@@ -129,7 +129,7 @@ TEST(stacked_side_bar)
     snprintf(st.wifi.iface, sizeof st.wifi.iface, "wlan0");
     struct bar_fields f = { { BF_GRID, BF_WIFI, BF_BATTERY, BF_CLOCK }, 4 };
     int w = bar_thickness(t, &M, BAR_LEFT, &f, measure, NULL);
-    CHECK(w >= 80 && w <= 100);
+    CHECK_EQ_INT(w, 60 + 6 + 1); /* "-61dBm" plus padding and the rule */
     struct deco d = { 0 };
     int tx, ty;
     bar_build(&d, t, &M, BAR_LEFT, (struct rect){ 0, 0, w, 1080 }, &f, &in, measure, NULL,
@@ -141,9 +141,13 @@ TEST(stacked_side_bar)
     for (size_t i = 0; i < d.n; i++)
         if (d.ops[i].type == DOP_TEXT)
             CHECK(d.ops[i].r.x + d.ops[i].r.w <= w);
-    /* The clock is at the bottom. */
-    const struct deco_op *clock = find(&d, "00:00:00");
+    /* The clock is at the bottom, split: "00:00" over ":00". */
+    const struct deco_op *clock = find(&d, "00:00"), *secs = find(&d, ":00");
     CHECK(clock && clock->r.y > 1000);
+    CHECK(secs && secs != clock && secs->r.y > clock->r.y);
+    /* Text is centered: "BAT" (30 px) in a 66 px interior starts at 18. */
+    const struct deco_op *bat = find(&d, "BAT");
+    CHECK(bat && bat->r.x == (66 - 30) / 2);
     deco_free(&d);
 }
 
