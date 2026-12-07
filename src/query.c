@@ -6,6 +6,7 @@
 #include "floating.h"
 #include "gridmap.h"
 #include "ipc.h"
+#include "laptop.h"
 #include "ipc_proto.h"
 #include "json.h"
 #include "wm.h"
@@ -223,6 +224,8 @@ bool query_handle_ipc(uint32_t type, const char *payload, size_t len,
         deck_dump(&w);
         jw_key(&w, "map");
         gridmap_dump(&w);
+        jw_key(&w, "osd");
+        laptop_dump(&w);
         jw_obj_end(&w);
         break;
     case IPC_GET_VERSION:

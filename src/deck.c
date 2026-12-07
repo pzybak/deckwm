@@ -37,6 +37,9 @@ static struct {
     char *prompt;               /* dmenu -p */
     char **lines;               /* dmenu items */
     size_t nlines;
+    /* deck_pick(): a value and a note for each line, and who gets the pick. */
+    char **values, **notes;
+    void (*pick_cb)(const char *value);
 
     enum mode mode;             /* items were built for this mode */
     char built_for[CLINE_MAX];  /* `:` completions depend on the text */
@@ -518,9 +521,12 @@ static void build_items(enum mode m)
         break;
     case M_DMENU:
         for (size_t i = 0; i < d.nlines; i++) {
-            struct citem *it = citem_add(&d.items, CI_LINE, d.lines[i], NULL, NULL, NULL);
-            if (it)
+            struct citem *it = citem_add(&d.items, CI_LINE, d.lines[i], NULL,
+                                         d.notes ? d.notes[i] : NULL, NULL);
+            if (it) {
                 it->order = (long)i;
+                it->ref = i;
+            }
         }
         break;
     case M_COMMAND: {
@@ -680,8 +686,11 @@ static void hint(char *out, size_t len)
                  "tab complete%sesc", s, s, s);
         break;
     case M_DMENU:
-        snprintf(out, len, "\xe2\x86\xb5 pick%s\xe2\x87\xa7\xe2\x86\xb5 use typed text%sesc cancel",
-                 s, s);
+        if (d.pick_cb)
+            snprintf(out, len, "\xe2\x86\xb5 pick%sesc cancel", s);
+        else
+            snprintf(out, len, "\xe2\x86\xb5 pick%s\xe2\x87\xa7\xe2\x86\xb5 use typed text%s"
+                     "esc cancel", s, s);
         break;
     }
 }
@@ -821,7 +830,8 @@ static void dmenu_reply(const char *selection)
     uint64_t id = d.dmenu_client;
     d.dmenu = false;
     d.dmenu_client = 0;
-    ipc_reply_later(id, IPC_DMENU, &b);
+    if (id)
+        ipc_reply_later(id, IPC_DMENU, &b);
     buf_free(&b);
 }
 
@@ -829,11 +839,54 @@ static void free_lines(void)
 {
     for (size_t i = 0; i < d.nlines; i++)
         free(d.lines[i]);
+    for (size_t i = 0; i < d.nlines; i++) {
+        if (d.values)
+            free(d.values[i]);
+        if (d.notes)
+            free(d.notes[i]);
+    }
+    free(d.values);
+    free(d.notes);
+    d.values = d.notes = NULL;
+    d.pick_cb = NULL;
     free(d.lines);
     d.lines = NULL;
     d.nlines = 0;
     free(d.prompt);
     d.prompt = NULL;
+}
+
+bool deck_pick(const char *prompt, const char *const *labels, const char *const *notes,
+               const char *const *values, size_t n, void (*cb)(const char *value),
+               const char **err)
+{
+    if (d.open)
+        deck_close();
+    free_lines();
+    d.lines = calloc(n ? n : 1, sizeof *d.lines);
+    d.values = calloc(n ? n : 1, sizeof *d.values);
+    d.notes = calloc(n ? n : 1, sizeof *d.notes);
+    if (!d.lines || !d.values || !d.notes) {
+        free_lines();
+        *err = "out of memory";
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        d.lines[i] = strdup(labels[i]);
+        d.values[i] = strdup(values[i]);
+        d.notes[i] = notes && notes[i] ? strdup(notes[i]) : NULL;
+    }
+    d.nlines = n;
+    d.prompt = prompt ? strdup(prompt) : NULL;
+    d.pick_cb = cb;
+    d.dmenu = true;
+    d.dmenu_client = 0;
+    if (!open_common("", err)) {
+        d.dmenu = false;
+        free_lines();
+        return false;
+    }
+    return true;
 }
 
 void deck_close(void)
@@ -984,6 +1037,19 @@ static void accept(bool shift)
     char text[CLINE_MAX];
     switch (d.mode) {
     case M_DMENU: {
+        if (d.pick_cb) {
+            /* deckwm's own choices: only the listed ones make sense. */
+            if (!it || it->ref >= d.nlines) {
+                set_error("pick one of the choices");
+                return;
+            }
+            void (*cb)(const char *) = d.pick_cb;
+            snprintf(text, sizeof text, "%s", d.values[it->ref]);
+            d.dmenu = false;
+            deck_close();
+            cb(text);
+            return;
+        }
         const char *pick = shift || !it ? d.line.s : it->name;
         snprintf(text, sizeof text, "%s", pick);
         dmenu_reply(text);

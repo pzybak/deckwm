@@ -616,6 +616,19 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             c->effects_battery = (int)v;
         else
             c->animation_ms = (int)v;
+    } else if (!strcmp(d, "osd")) {
+        /* osd position bottom|top|center | osd timeout MS */
+        char *end = NULL;
+        long ms = w.n == 3 ? strtol(w.v[2], &end, 10) : -1;
+        if (w.n == 3 && !strcmp(w.v[1], "position") &&
+            (!strcmp(w.v[2], "bottom") || !strcmp(w.v[2], "top") || !strcmp(w.v[2], "center")))
+            c->osd_position = !strcmp(w.v[2], "bottom") ? OSD_BOTTOM
+                            : !strcmp(w.v[2], "top") ? OSD_TOP : OSD_CENTER;
+        else if (w.n == 3 && !strcmp(w.v[1], "timeout") && end && !*end && ms >= 300 &&
+                 ms <= 10000)
+            c->osd_timeout_ms = (int)ms;
+        else
+            add_error(p, "usage: osd position bottom|top|center | osd timeout 300-10000");
     } else if (!strcmp(d, "console")) {
         /* console width 50% | console width 900px | console rows 8 */
         char *end = NULL;
@@ -747,6 +760,8 @@ static struct config *config_new(void)
     c->console_w = 50;
     c->console_w_pct = true;
     c->console_rows = 8;
+    c->osd_position = OSD_BOTTOM;
+    c->osd_timeout_ms = 1500;
     c->font_size = 9;
     /* The agreed default bar: grid, Wi-Fi, battery, volume, clock. */
     c->bar.side = BAR_TOP;

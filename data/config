@@ -41,6 +41,21 @@ bindsym $mod+d console
 # `map window` opens a live map as a window you can tile in a node.
 bindsym $mod+g map
 bindsym $mod+Shift+g map window
+
+# Laptop keys, each with a readout of what the system reports afterwards.
+# Volume goes up to 150% (boosted segments show in the alert color).
+bindsym XF86AudioRaiseVolume volume up 5
+bindsym XF86AudioLowerVolume volume down 5
+bindsym XF86AudioMute volume mute
+bindsym XF86AudioMicMute volume mic-mute
+bindsym XF86MonBrightnessUp brightness up 5
+bindsym XF86MonBrightnessDown brightness down 5
+# Wi-Fi radio on/off (rfkill), and the display key's layout picker (xrandr).
+bindsym XF86WLAN wifi toggle
+bindsym XF86Display display
+# Where the readout appears and for how long (ms).
+osd position bottom
+osd timeout 1500
 # Size: a percentage of the screen or pixels, and how many result rows.
 console width 50%
 console rows 8

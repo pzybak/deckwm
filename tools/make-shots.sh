@@ -14,6 +14,7 @@ script=tools/theme-shots.sh
 [ "${1:-}" = fx ] && script=tools/fx-shots.sh
 [ "${1:-}" = console ] && script=tools/console-shots.sh
 [ "${1:-}" = map ] && script=tools/map-shots.sh
+[ "${1:-}" = osd ] && script=tools/osd-shots.sh
 SHOTS_OUT=/tmp/shots DECKWM_TESTCLIENT=build/tests/deckwm-testclient \
     DECKWM_MSG=build/deckwm-msg sh tests/integ/run.sh build/deckwm "$script"
 mkdir -p docs/screenshots
@@ -23,6 +24,8 @@ for f in /tmp/shots/*.ppm; do
     case $b in
         *-fx-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 0 0 960 540 ;;
         console-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 440 0 1040 480 ;;
+        osd-*-display) ;;
+        osd-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 560 880 800 200 ;;
     esac
 done
 [ -f /tmp/shots/frame-times.txt ] && cp /tmp/shots/frame-times.txt docs/screenshots/
