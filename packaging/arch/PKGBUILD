@@ -1,0 +1,62 @@
+# Maintainer: Paul Zybak
+#
+# Builds from GitHub. To build a local checkout instead (before pushing):
+#   DECKWM_GIT="file://$HOME/src/deckwm" makepkg -si
+pkgname=deckwm-git
+_name=deckwm
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Tiling X11 window manager for laptops with a built-in compositor, styled after 80s cyberpunk console decks'
+arch=('x86_64' 'aarch64')
+url='https://github.com/pzybak/deckwm'
+license=('MIT' 'OFL-1.1')
+depends=(
+  'libxcb'            # incl. composite, damage, xfixes, shm, shape, randr, res, xkb, screensaver
+  'xcb-util-wm'       # icccm
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'libglvnd'          # EGL and GLES 2
+  'mesa'              # the GPU drivers behind them
+  'libpulse'
+  'systemd-libs'      # sd-bus: logind, notifications, screen-saver inhibit
+  'freetype2'
+  'harfbuzz'
+  'fontconfig'
+  'ncurses'           # deckwm-setup
+  'xsecurelock'       # does the locking; deckwm draws the screen
+)
+makedepends=('git' 'meson')
+optdepends=(
+  'brightnessctl: brightness keys'
+  'xorg-xrandr: layouts for the display key'
+  'kitty: a terminal (or alacritty, wezterm, foot, st, urxvt, xterm)'
+)
+provides=('deckwm')
+conflicts=('deckwm')
+source=("$_name::git+${DECKWM_GIT:-https://github.com/pzybak/deckwm.git}")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_name"
+  # v1.0.0-3-gabc1234 -> 1.0.0.r3.gabc1234; without tags, 1.0.0.rN.gHASH.
+  if git describe --tags >/dev/null 2>&1; then
+    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+  else
+    printf '1.0.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+build() {
+  arch-meson "$_name" build -Dintegration_tests=false
+  meson compile -C build
+}
+
+check() {
+  # The integration tests need Xvfb and run from the source tree.
+  meson test -C build --suite unit --print-errorlogs
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+  install -Dm644 "$_name/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

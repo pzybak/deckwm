@@ -1,0 +1,95 @@
+.TH DECKWM-MSG 1 2026-12-07 "deckwm 1.0.0" "User Commands"
+.nh
+.SH NAME
+deckwm\-msg \- send commands and queries to a running deckwm
+.SH SYNOPSIS
+.B deckwm\-msg
+.RB [ \-s
+.IR socket ]
+.RB [ \-t
+.IR type ]
+.RB [ \-f
+.IR field ]
+.RB [ \-n
+.IR field ]
+.RB [ \-q ]
+.RI [ message ...]
+.br
+.B deckwm\-msg console dmenu
+.RB [ \-p
+.IR prompt ]
+.SH DESCRIPTION
+.B deckwm\-msg
+talks to deckwm over its socket. By default the message is a command, as
+in a key binding (see
+.BR deckwm (1));
+the reply is JSON.
+.PP
+A query type may be given with
+.B \-t
+or as the first word:
+.TP
+.B get_tree
+The current node's layout, and every window with its class, title,
+process, node, geometry and state.
+.TP
+.B get_grid
+Every node: coordinates, name, number, pinned, windows.
+.TP
+.B get_outputs
+Monitors: name, geometry, work area, scale, dpi, node, bar.
+.TP
+.B get_status
+Battery, Wi\-Fi, volume, CPU, memory and the rest of what the bar knows.
+.TP
+.B get_diag
+The compositor (renderer, texture path, frame times, effects), console,
+map, readout, notifications, lock, boot checks and startup profile.
+.TP
+.B get_version
+The version.
+.SS console dmenu
+Lines on standard input become the choices in the deck console; the one
+picked is printed, as with
+.BR dmenu (1).
+Exit status 1 when cancelled.
+.B \-p
+sets the prompt; dmenu's other options are accepted and ignored, so
+scripts work unchanged.
+.SH OPTIONS
+.TP
+.BI \-s " socket"
+Use this socket instead of
+.I $XDG_RUNTIME_DIR/deckwm/ipc\-$DISPLAY
+(or
+.BR $DECKWM_SOCK ).
+.TP
+.BI \-t " type"
+.BR command " (the default), " get_tree ", " get_outputs ", " get_grid ,
+.BR get_status ", " get_version ", " get_diag .
+.TP
+.BI \-f " field"
+Print one field of the reply, as a dotted path:
+.BR clients.0.window ,
+.BR compositor.max_ms .
+.TP
+.BI \-n " field"
+Print how many items an array or object field has.
+.TP
+.B \-q
+Print nothing; only set the exit status.
+.SH EXIT STATUS
+0 on success, 1 on a connection or protocol error (or a missing
+.B \-f
+field), 2 when the command failed; its error goes to standard error.
+.SH EXAMPLES
+.nf
+deckwm\-msg jack 3,2
+deckwm\-msg "split v; exec kitty"
+deckwm\-msg \-f compositor.avg_ms get_diag
+deckwm\-msg \-n clients get_tree
+ls ~/notes | deckwm\-msg console dmenu \-p "note:"
+.fi
+.SH SEE ALSO
+.BR deckwm (1),
+.BR deckwm (5)

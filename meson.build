@@ -1,5 +1,5 @@
 project('deckwm', 'c',
-  version : '0.1.0',
+  version : '1.0.0',
   license : 'MIT',
   meson_version : '>= 0.60.0',
   default_options : [
@@ -161,5 +161,11 @@ install_data('data/config', install_dir : get_option('sysconfdir') / 'xdg/deckwm
 install_data('data/fonts/VT323-Regular.ttf', 'data/fonts/ShareTechMono-Regular.ttf',
   'data/fonts/OFL-VT323.txt', 'data/fonts/OFL-ShareTechMono.txt',
   install_dir : get_option('datadir') / 'deckwm/fonts')
+install_data('data/themes/phosphor-green.theme', 'data/themes/phosphor-amber.theme',
+  'data/themes/sprawl-noir.theme',
+  install_dir : get_option('datadir') / 'deckwm/themes')
+# The login entry for display managers (lightdm, sddm, gdm).
+install_data('data/deckwm.desktop', install_dir : get_option('datadir') / 'xsessions')
+install_man('man/deckwm.1', 'man/deckwm.5', 'man/deckwm-msg.1', 'man/deckwm-setup.1')
 
 subdir('tests')

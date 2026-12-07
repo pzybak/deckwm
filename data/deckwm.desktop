@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=deckwm
+Comment=Tiling window manager with a built-in compositor, for laptops
+Exec=deckwm
+TryExec=deckwm
+Type=Application
+DesktopNames=deckwm
