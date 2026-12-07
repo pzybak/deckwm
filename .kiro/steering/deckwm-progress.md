@@ -27,8 +27,14 @@ after Neuromancer-era cyberpunk. Target: ThinkPad T490 (Intel UHD 620,
   nl80211 SSID, real tray apps and real frame times are untested until the
   T490 (Task 24).
 
-## Status (as of commit 0dc7a11)
-Tasks 1-16 done, approved and committed; 29 test suites pass in both builds.
+## Status (as of commit 0b45e0c)
+Tasks 1-17 done, approved and committed; 32 test suites pass in both builds.
+- Task 17 (deck console, src/deck.c + core console.c/desktop.c) approved:
+  Super+d, `console width 50%` / `console rows 8`, windows mixed with apps,
+  `deckwm-msg console dmenu`. No console without the compositor (accepted).
+  Integration tests that scan $PATH must drop WSL's /mnt/ entries (slow).
+- Tasks 17-24 follow the console's pattern: mockup and questions first,
+  then build, then screenshots for review.
 - Task 16 approved as shown: theme effect strengths (1x), 150 ms slides,
   `Super+x` effects toggle, `effects_battery 20`.
 - Bar decisions: no fallback bar when the compositor is off; date shown by
