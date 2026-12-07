@@ -3,6 +3,7 @@
 #include "log.h"
 #include "loop.h"
 #include "query.h"
+#include "restart.h"
 #include "wm.h"
 
 #include <errno.h>
@@ -76,6 +77,8 @@ static int check_config(const char *path)
 int main(int argc, char **argv)
 {
     const char *config_path = NULL;
+    int restore_fd = -1;
+    restart_set_argv(argc, argv);
     bool check = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--version")) {
@@ -88,6 +91,8 @@ int main(int argc, char **argv)
             config_path = argv[++i];
         } else if (!strcmp(argv[i], "--check-config")) {
             check = true;
+        } else if (!strcmp(argv[i], "--restore-fd") && i + 1 < argc) {
+            restore_fd = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             usage(stdout);
             return EXIT_SUCCESS;
@@ -101,7 +106,7 @@ int main(int argc, char **argv)
         return check_config(config_path);
     }
 
-    if (wm_init(NULL, config_path) < 0) {
+    if (wm_init(NULL, config_path, restore_fd) < 0) {
         wm_fini();
         return EXIT_FAILURE;
     }
@@ -116,7 +121,8 @@ int main(int argc, char **argv)
     }
 
     log_info("started on display %s", getenv("DISPLAY"));
-    wm_run_autostart();
+    /* After a restart only exec_always lines run again, as in i3. */
+    wm_run_autostart(restore_fd >= 0);
     int status = loop_run(wm.loop);
 
     ipc_fini();

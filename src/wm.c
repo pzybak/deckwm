@@ -6,6 +6,7 @@
 #include "floating.h"
 #include "keys.h"
 #include "log.h"
+#include "restart.h"
 #include "spawn.h"
 
 #include <poll.h>
@@ -207,6 +208,8 @@ static void apply_tiled(struct con *con)
 {
     if (con->type == CON_WINDOW) {
         struct client *c = con->client;
+        if (!c)
+            return; /* placeholder waiting for its window */
         if (con->visible)
             client_place(c, con->rect);
         client_show(c, con->visible);
@@ -325,6 +328,8 @@ void wm_focus(struct client *c)
     wm.focus_con = NULL;
     if (c && c->con)
         tree_focus(c->con);
+    if (c && c->node)
+        c->node->focus_floating = c->floating;
     if (c && c->floating && c->node && !c->scratch) {
         /* Raise within the floating layer. */
         list_remove(&c->float_link);
@@ -379,10 +384,13 @@ struct client *wm_next_focus_candidate(void)
 {
     if (!wm.cur)
         return NULL;
+    /* Go back to whichever layer had focus here last. */
     struct con *leaf = con_focused_leaf(wm.cur->ws);
-    if (!list_empty(&wm.cur->floating))
-        return container_of(wm.cur->floating.prev, struct client, float_link);
-    return leaf ? leaf->client : NULL;
+    struct client *top = list_empty(&wm.cur->floating) ? NULL
+        : container_of(wm.cur->floating.prev, struct client, float_link);
+    if (top && (wm.cur->focus_floating || !leaf || !leaf->client))
+        return top;
+    return leaf ? leaf->client : top;
 }
 
 void wm_client_forget(struct client *c)
@@ -774,9 +782,10 @@ void wm_reload(void)
     log_info("config reloaded (%zu bindings, %zu errors)", cfg->nbindings, cfg->nerrors);
 }
 
-void wm_run_autostart(void)
+void wm_run_autostart(bool restarted)
 {
-    run_execs(wm.config->exec, wm.config->nexec);
+    if (!restarted)
+        run_execs(wm.config->exec, wm.config->nexec);
     run_execs(wm.config->exec_always, wm.config->nexec_always);
 }
 
@@ -873,7 +882,7 @@ static void adopt_existing(void)
     free(tree);
 }
 
-int wm_init(const char *display, const char *config_path)
+int wm_init(const char *display, const char *config_path, int restore_fd)
 {
     list_init(&wm.clients);
     list_init(&wm.scratchpad);
@@ -925,9 +934,12 @@ int wm_init(const char *display, const char *config_path)
     apply_config();
     ice_sync_config(wm.config);
 
+    bool restored = restore_fd >= 0 && restart_load(restore_fd);
     xcb_grab_server(wm.conn);
     setup_ewmh();
     adopt_existing();
+    if (restored)
+        restart_finish();
     xcb_ungrab_server(wm.conn);
     wm_refresh_node(wm.cur);
     wm_update_struts();

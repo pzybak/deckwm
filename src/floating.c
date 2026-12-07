@@ -416,6 +416,20 @@ bool ice_capture(struct client *c)
     return false;
 }
 
+bool ice_restore(const char *name, struct client *c, bool shown)
+{
+    struct ice_state *s = ice_find(name);
+    if (!s || s->c)
+        return false;
+    s->c = c;
+    s->shown = shown;
+    s->pid = 0;
+    c->ice = s;
+    c->floating = true;
+    c->node = NULL;
+    return true;
+}
+
 void ice_client_gone(struct client *c)
 {
     if (!c->ice)

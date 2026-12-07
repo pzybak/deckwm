@@ -61,8 +61,9 @@ static void dump_con(struct json_writer *w, const struct con *c)
     jw_key(w, "type"); jw_str(w, types[c->type]);
     if (c->type == CON_WINDOW) {
         const struct client *cl = c->client;
-        jw_key(w, "window"); jw_int(w, cl->win);
-        jw_key(w, "class"); jw_str(w, cl->class);
+        jw_key(w, "window"); jw_int(w, cl ? cl->win : 0);
+        jw_key(w, "class"); jw_str(w, cl ? cl->class : NULL);
+        jw_key(w, "placeholder"); jw_bool(w, !cl);
         jw_key(w, "fullscreen"); jw_bool(w, c->fullscreen);
     } else {
         jw_key(w, "layout"); jw_str(w, layout_name(c->layout));

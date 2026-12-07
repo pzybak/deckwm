@@ -44,6 +44,9 @@ bool ice_capture(struct client *c);
 /* Lay out and show/hide panels on the current output. */
 void ice_arrange(void);
 void ice_client_gone(struct client *c);
+/* After a restart: reattach a window to panel `name`. False if no such
+ * panel is configured. */
+bool ice_restore(const char *name, struct client *c, bool shown);
 /* Panels for IPC dumps. */
 size_t ice_count(void);
 const struct ice_state *ice_at(size_t i);

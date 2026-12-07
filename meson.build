@@ -59,6 +59,7 @@ wm_src = files(
   'src/keys.c',
   'src/main.c',
   'src/query.c',
+  'src/restart.c',
   'src/spawn.c',
   'src/wm.c',
 )

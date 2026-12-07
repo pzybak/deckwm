@@ -36,6 +36,7 @@ if get_option('integration_tests') and xvfb.found()
     'compat',
     'grid',
     'floating',
+    'restart',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,

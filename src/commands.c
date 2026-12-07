@@ -2,6 +2,7 @@
 #include "buf.h"
 #include "floating.h"
 #include "log.h"
+#include "restart.h"
 #include "spawn.h"
 #include "wm.h"
 
@@ -54,6 +55,14 @@ static bool c_exit(struct cmd_ctx *ctx, const struct words *w)
     return true;
 }
 
+static bool c_restart(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (ctx->dry_run)
+        return true;
+    restart_exec();
+    return cmd_fail(ctx, "restart failed; see the log");
+}
+
 static bool c_reload(struct cmd_ctx *ctx, const struct words *w)
 {
     if (!ctx->dry_run)
@@ -91,6 +100,14 @@ static bool c_focus(struct cmd_ctx *ctx, const struct words *w)
         return cmd_fail(ctx, "focus takes left, right, up, down, parent or child");
     if (ctx->dry_run)
         return true;
+    if (is_dir && wm.focus && !wm.focus->con && !wm.focus_con) {
+        /* From a floating window or ICE panel, a direction drops back to
+         * the tiled windows underneath. */
+        struct con *leaf = con_focused_leaf(wm.cur->ws);
+        if (leaf && leaf->client)
+            wm_focus(leaf->client);
+        return true;
+    }
     struct con *sel = need_selection(ctx);
     if (!sel)
         return false;
@@ -466,6 +483,7 @@ const struct cmd_def cmd_table[] = {
     { "exec", 1, -1, c_exec, "exec [--no-startup-id] COMMAND" },
     { "exit", 0, 0, c_exit, "exit" },
     { "reload", 0, 0, c_reload, "reload" },
+    { "restart", 0, 0, c_restart, "restart" },
     { "kill", 0, 1, c_kill, "kill [window|client]" },
     { "focus", 1, 1, c_focus, "focus left|right|up|down|parent|child" },
     { "move", 1, 1, c_move, "move left|right|up|down|scratchpad" },

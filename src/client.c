@@ -2,6 +2,7 @@
 #include "atoms.h"
 #include "floating.h"
 #include "log.h"
+#include "restart.h"
 #include "wm.h"
 
 #include <stdlib.h>
@@ -649,6 +650,15 @@ void client_manage(xcb_window_t win, bool at_startup)
                     XCB_MOD_MASK_ANY);
 
     bool floating = client_wants_float(c);
+    if (at_startup && restart_claim(c)) {
+        /* Back where it was before the restart; restart_finish() lays
+         * everything out once all windows are adopted. */
+        free(geo);
+        client_update_net_wm_state(c);
+        wm_client_list_changed();
+        log_debug("managed 0x%08x class=%s (restored)", win, c->class);
+        return;
+    }
     if (ice_capture(c)) {
         free(geo);
         client_update_net_wm_state(c);

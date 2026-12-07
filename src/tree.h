@@ -11,6 +11,9 @@
 #include "list.h"
 
 #include <stdbool.h>
+#include <stdint.h>
+
+struct con_match;
 
 struct rect {
     int x, y, w, h;
@@ -33,7 +36,11 @@ struct con {
     struct list focus_link;     /* parent's focus */
     double percent;             /* share of the parent along its split axis */
     bool fullscreen;            /* WINDOW only */
-    void *client;               /* WINDOW only */
+    void *client;               /* WINDOW only; NULL for a placeholder */
+    /* Placeholder windows wait for a client: by X window id after a
+     * restart, or by match rules from the startup profile. */
+    uint32_t restore_win;
+    struct con_match *match;
 
     /* Results of tree_layout(). */
     struct rect rect;           /* for windows: the frame rectangle */

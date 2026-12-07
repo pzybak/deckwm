@@ -54,14 +54,14 @@ extern struct wm wm;
 
 /* Connect, become the WM and adopt existing windows. Returns 0 or -1 with
  * an error already logged. */
-int wm_init(const char *display, const char *config_path);
+int wm_init(const char *display, const char *config_path, int restore_fd);
 void wm_fini(void);
 
 /* Load the config (path from -c, the user's file, or the built-in
  * default). Never returns NULL except on out-of-memory. */
 struct config *wm_load_config(const char *path);
 void wm_reload(void);
-void wm_run_autostart(void);
+void wm_run_autostart(bool restarted);
 
 void wm_focus(struct client *c);
 void wm_arrange(void);

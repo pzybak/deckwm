@@ -29,6 +29,7 @@ struct node {
     bool pinned;
     bool live;
     uint64_t born;              /* when it last came into existence */
+    bool focus_floating;        /* last focus here was a floating window */
 };
 
 struct grid {
