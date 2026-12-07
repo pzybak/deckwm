@@ -1,0 +1,58 @@
+# deckwm: project state and working agreements
+
+deckwm is a C11 X11 window manager with a built-in GLES2 compositor, styled
+after Neuromancer-era cyberpunk. Target: ThinkPad T490 (Intel UHD 620,
+1920x1080 at 14", 157 dpi), Arch Linux. Built with meson; xcb, EGL/GLES2.
+
+## Working agreements with the user
+- Every stylized element must carry real information or do a job.
+- Everything must work; no compatibility problems. Laptop first.
+- Present every visual or behavioral decision for approval, with
+  screenshots or mockups. Stop at each task checkpoint for approval.
+- No unrequested features. Answers to open questions are recorded below.
+
+## Build and test (from PowerShell on the Windows host, via WSL Ubuntu)
+- Full check (normal + ASan/UBSan builds, all suites):
+  `wsl --cd /mnt/c/Users/pazybakn/Documents/deckwm -e sh -c 'sh tools/check.sh > build/check.log 2>&1; rc=$?; grep -E "FAIL|Ok:|Fail:" build/check.log; exit $rc'`
+  Always keep the real exit code; grepping alone once hid failures.
+- Never run an edit and a build at the same time.
+- Theme screenshots: `wsl ... -e sh tools/make-shots.sh` (docs/screenshots).
+  Effect screenshots + frame times: `sh tools/make-shots.sh fx`.
+- Integration tests run under Xvfb (tests/integ/run.sh, -dpi 157). Tests that
+  check exact pixel colors must turn effects off (`effects no` / `effects off`).
+- Test hooks: DECKWM_SYSROOT (fake /sys,/proc), DECKWM_THEME_DIR,
+  DECKWM_PULSE_SERVER, DECKWM_TEST_ANIM_HOLD (freeze slides),
+  DECKWM_FRAME_TIMING=1 (frame times include GPU work).
+- Xvfb has no DRI3: only the shm copy path, llvmpipe. The pixmap path,
+  nl80211 SSID, real tray apps and real frame times are untested until the
+  T490 (Task 24).
+
+## Status (as of commit 0dc7a11)
+Tasks 1-16 done, approved and committed; 29 test suites pass in both builds.
+- Task 16 approved as shown: theme effect strengths (1x), 150 ms slides,
+  `Super+x` effects toggle, `effects_battery 20`.
+- Bar decisions: no fallback bar when the compositor is off; date shown by
+  default (side bar stacks weekday over day); separators OK; Wi-Fi signal
+  is a 4-bar meter.
+
+## Remaining tasks (each a checkpoint with screenshots)
+17. Deck console: rofi-style drop-down (drun launching, APP/WIN rows,
+    `:` command and `!` shell modes), works almost exactly like dmenu/rofi.
+18. Grid map (big overview of the node grid).
+19. Laptop keys: on-screen readout; brightnessctl, wpctl and logind do the work.
+20. Notification daemon (sd-bus).
+21. Lock screen: xsecurelock locks, deckwm draws the themed password
+    screen (deckwm-auth, deckwm-saver).
+22. Startup profile in config + `:snapshot` + boot sequence at every
+    login + `:diag`. Placeholder cons exist (`con->restore_win`, `con->match`).
+23. `deckwm-setup` ncurses wizard.
+24. PKGBUILD, man pages, compat pass and frame-time check (<4 ms at
+    1080p with effects) on the T490.
+
+## Code map
+- X-free core (libdeckwm-core, unit tested): bar, buf, config, deco, fx,
+  grid, ipc_proto, json, log, loop, procstat, status, text, theme, tree, words.
+- WM: atoms, client, commands, comp, floating (scratchpad, ICE), ipc, keys,
+  main, output, query, restart, spawn, tray, volume, wifi, wm.
+- Data: data/config (embedded default config), data/themes/*.theme,
+  data/fonts (VT323, Share Tech Mono + OFL texts).
