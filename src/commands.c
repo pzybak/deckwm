@@ -3,6 +3,7 @@
 #include "comp.h"
 #include "deck.h"
 #include "floating.h"
+#include "gridmap.h"
 #include "log.h"
 #include "restart.h"
 #include "spawn.h"
@@ -441,22 +442,37 @@ static bool c_carry(struct cmd_ctx *ctx, const struct words *w)
 
 static bool c_name(struct cmd_ctx *ctx, const struct words *w)
 {
-    const char *name = words_rest(w, 1);
+    /* name [--node X,Y] [NAME]: the current node, or another one. */
+    int first = 1, gx = 0, gy = 0;
+    bool other = w->n > 2 && !strcmp(w->v[1], "--node");
+    if (other) {
+        if (!grid_parse_coords(w->v[2], &gx, &gy))
+            return cmd_fail(ctx, "name --node takes x,y");
+        first = 3;
+    }
+    const char *name = first < w->n ? words_rest(w, first) : "";
     if (strlen(name) > 32)
         return cmd_fail(ctx, "node names are limited to 32 characters");
     if (ctx->dry_run)
         return true;
-    free(wm.cur->name);
+    struct node *n = wm.cur;
+    if (other) {
+        n = grid_ensure(&wm.grid, gx, gy);
+        if (!n)
+            return cmd_fail(ctx, "%s is outside the %dx%d grid", w->v[2], wm.grid.cols,
+                            wm.grid.rows);
+    }
+    free(n->name);
     /* Join the words so quotes are removed but spacing is kept simple. */
     struct buf b = BUF_INIT;
-    for (int i = 1; i < w->n; i++) {
-        if (i > 1)
+    for (int i = first; i < w->n; i++) {
+        if (i > first)
             buf_putc(&b, ' ');
         buf_puts(&b, w->v[i]);
     }
-    wm.cur->name = b.len ? buf_steal(&b) : NULL;
+    n->name = b.len ? buf_steal(&b) : NULL;
     buf_free(&b);
-    wm_refresh_node(wm.cur);
+    wm_refresh_node(n);
     return true;
 }
 
@@ -556,6 +572,19 @@ static bool c_console(struct cmd_ctx *ctx, const struct words *w)
     return true;
 }
 
+static bool c_map(struct cmd_ctx *ctx, const struct words *w)
+{
+    bool window = w->n > 1 && !strcmp(w->v[1], "window");
+    if (w->n > 1 && !window)
+        return cmd_fail(ctx, "usage: map [window]");
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    if (!(window ? gridmap_window(&err) : gridmap_toggle(&err)))
+        return cmd_fail(ctx, "%s", err);
+    return true;
+}
+
 static bool c_effects(struct cmd_ctx *ctx, const struct words *w)
 {
     const char *arg = w->n > 1 ? w->v[1] : "toggle";
@@ -573,12 +602,13 @@ static bool c_effects(struct cmd_ctx *ctx, const struct words *w)
 const struct cmd_def cmd_table[] = {
     { "console", 0, 1, c_console, "console [apps|command|shell]" },
     { "effects", 0, 1, c_effects, "effects [toggle|on|off]" },
+    { "map", 0, 1, c_map, "map [window]" },
     { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
     { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
     { "ice", 1, 1, c_ice, "ice NAME" },
     { "jack", 1, 2, c_jack, "jack left|right|up|down|x,y|N|output DIR|next|NAME" },
     { "carry", 1, 2, c_carry, "carry left|right|up|down|x,y|N|output DIR|next|NAME" },
-    { "name", 0, -1, c_name, "name [NAME]" },
+    { "name", 0, -1, c_name, "name [--node x,y] [NAME]" },
     { "pin", 1, 2, c_pin, "pin N [x,y]" },
     { "unpin", 0, 1, c_unpin, "unpin [N]" },
     { "nop", 0, -1, c_nop, "nop [comment]" },

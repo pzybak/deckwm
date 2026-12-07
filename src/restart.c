@@ -1,6 +1,7 @@
 #include "restart.h"
 #include "buf.h"
 #include "floating.h"
+#include "gridmap.h"
 #include "ipc.h"
 #include "json.h"
 #include "log.h"
@@ -178,6 +179,8 @@ void restart_exec(void)
         return;
     }
 
+    /* deckwm's own windows die with this process; leave them out. */
+    gridmap_before_restart();
     struct buf state = BUF_INIT;
     write_state(&state);
     int fd = memfd_create("deckwm-state", 0);

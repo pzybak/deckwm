@@ -4,6 +4,7 @@
 #include "deck.h"
 #include "deco.h"
 #include "fx.h"
+#include "gridmap.h"
 #include "json.h"
 #include "text.h"
 #include "tray.h"
@@ -775,7 +776,7 @@ static xcb_window_t bypass_candidate(void)
     struct cwin *w;
     /* The console is drawn by us, so it needs compositing even over
      * a fullscreen game or video. */
-    if (deck_is_open())
+    if (deck_is_open() || gridmap_is_open())
         return XCB_NONE;
     list_for_each_reverse(w, &comp.stack, link) {
         if (!w->mapped || w->input_only)
@@ -1026,6 +1027,15 @@ static void draw_decorations(struct cwin *w)
     };
     deco_build(&deco_ops, wm.theme, &m, &in, measure_cb, o->font);
     draw_ops(&deco_ops, o->font);
+    /* deckwm's own map window: we draw its contents too. */
+    if (gridmap_is_window(c->win)) {
+        struct rect cr = { w->x + w->bw + (c->x - c->frame_rect.x),
+                           w->y + w->bw + (c->y - c->frame_rect.y), c->w, c->h };
+        struct font *f = NULL;
+        const struct deco *md = gridmap_window_ops(c->win, cr, &f);
+        if (md && f)
+            draw_ops(md, f);
+    }
 }
 
 static void draw_bars(void)
@@ -1199,9 +1209,11 @@ static void anim_wake(bool on);
 /* The deck console, over everything, sliding down from under the bar. */
 static void draw_overlay(void)
 {
-    struct font *f;
+    struct font *f = NULL;
     struct rect r, clip;
     const struct deco *d = deck_ops(&f, &r, &clip);
+    if (!d)
+        d = gridmap_ops(&f, &r, &clip);
     if (!d || !f)
         return;
     double e = comp.ov_start > 0 ? fx_ease(anim_t(comp.ov_start)) : 1;
@@ -1367,7 +1379,7 @@ static bool animations_step(void)
 {
     bool running = false;
     if (comp.ov_start > 0) {
-        if (!deck_is_open() || anim_t(comp.ov_start) >= 1)
+        if ((!deck_is_open() && !gridmap_is_open()) || anim_t(comp.ov_start) >= 1)
             comp.ov_start = 0;
         else
             running = true;

@@ -4,6 +4,7 @@
 #include "comp.h"
 #include "deck.h"
 #include "floating.h"
+#include "gridmap.h"
 #include "ipc.h"
 #include "ipc_proto.h"
 #include "json.h"
@@ -220,6 +221,8 @@ bool query_handle_ipc(uint32_t type, const char *payload, size_t len,
         comp_dump(&w);
         jw_key(&w, "console");
         deck_dump(&w);
+        jw_key(&w, "map");
+        gridmap_dump(&w);
         jw_obj_end(&w);
         break;
     case IPC_GET_VERSION:

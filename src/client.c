@@ -2,6 +2,7 @@
 #include "atoms.h"
 #include "comp.h"
 #include "floating.h"
+#include "gridmap.h"
 #include "log.h"
 #include "restart.h"
 #include "wm.h"
@@ -569,6 +570,9 @@ void client_send_protocol(struct client *c, xcb_atom_t proto)
 
 void client_close(struct client *c, bool force)
 {
+    /* deckwm's own windows (the map): KillClient would kill deckwm. */
+    if (gridmap_close_window(c->win))
+        return;
     if (c->can_delete && !force) {
         log_debug("asking 0x%08x to close", c->win);
         client_send_protocol(c, atoms.WM_DELETE_WINDOW);
@@ -638,6 +642,9 @@ void client_manage(xcb_window_t win, bool at_startup)
     update_motif(c);
     update_wm_hints(c);
     update_pid(c);
+    /* deckwm's own map window: its "process tree" would be every app. */
+    if (gridmap_is_window(win))
+        c->pid = 0;
     update_bypass(c);
     c->fullscreen = has_state(win, atoms._NET_WM_STATE_FULLSCREEN);
 
