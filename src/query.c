@@ -182,6 +182,9 @@ void query_handle_ipc(uint32_t type, const char *payload, size_t len,
             dump_rect(&w, "rect", o->rect);
             dump_rect(&w, "workarea", o->workarea);
             jw_key(&w, "scale"); jw_num(&w, o->scale);
+            jw_key(&w, "dpi"); jw_num(&w, o->dpi);
+            jw_key(&w, "mm_w"); jw_int(&w, o->mm_w);
+            jw_key(&w, "mm_h"); jw_int(&w, o->mm_h);
             jw_key(&w, "primary"); jw_bool(&w, o->primary);
             jw_key(&w, "focused"); jw_bool(&w, o == wm.focus_out);
             jw_key(&w, "node");

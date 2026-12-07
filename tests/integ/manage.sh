@@ -12,10 +12,21 @@ wait_until win_mapped "$a_WIN" || fail "new window not mapped"
 wait_for_log "managed $a_WIN" || fail "new window not managed"
 # Tiled next to the adopted window, inside the 8px gap.
 expect_eq "$(win_geom "$(frame_of "$a_WIN")" | cut -d' ' -f2,4)" "8 1064" "managed frame geometry"
-# The client sits inside the frame below the header (1px border, 22px header).
-expect_eq "$(win_geom "$a_WIN" | cut -d' ' -f2,4)" "30 1041" "client inside frame"
-xprop -id "$a_WIN" _NET_FRAME_EXTENTS | grep -q '= 1, 1, 22, 1' ||
-    fail "_NET_FRAME_EXTENTS: $(xprop -id "$a_WIN" _NET_FRAME_EXTENTS)"
+# The client sits inside the frame exactly as _NET_FRAME_EXTENTS says
+# (left, right, top = header, bottom = footer + border).
+ext=$(xprop -id "$a_WIN" _NET_FRAME_EXTENTS | sed 's/.*= //; s/,//g')
+read -r el er et eb <<EOF
+$ext
+EOF
+read -r fx fy fw fh <<EOF
+$(win_geom "$(frame_of "$a_WIN")")
+EOF
+read -r cx cy cw ch <<EOF
+$(win_geom "$a_WIN")
+EOF
+expect_eq "$cx,$cy" "$((fx + el)),$((fy + et))" "client position matches frame extents"
+expect_eq "$cw,$ch" "$((fw - el - er)),$((fh - et - eb))" "client size matches frame extents"
+[ "$et" -gt "$el" ] || fail "no header in frame extents: $ext"
 
 xprop -root _NET_CLIENT_LIST | grep -q "$(printf '%#x' "$a_WIN")" ||
     fail "_NET_CLIENT_LIST missing new window"

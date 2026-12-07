@@ -7,6 +7,8 @@ unit_tests = {
   'tree' : files('unit/test_tree.c'),
   'grid' : files('unit/test_grid.c'),
   'text' : files('unit/test_text.c'),
+  'procstat' : files('unit/test_procstat.c'),
+  'theme' : files('unit/test_theme.c'),
 }
 
 lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'
@@ -16,7 +18,8 @@ foreach name, src : unit_tests
     include_directories : include_directories('unit'),
     dependencies : core)
   test(name, exe, suite : 'unit',
-    env : [lsan_env, 'DECKWM_FONT_DIR=' + meson.project_source_root() / 'data/fonts'])
+    env : [lsan_env, 'DECKWM_FONT_DIR=' + meson.project_source_root() / 'data/fonts',
+           'DECKWM_SOURCE_THEMES=' + meson.project_source_root() / 'data/themes'])
 endforeach
 
 testclient = executable('deckwm-testclient',

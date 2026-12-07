@@ -40,7 +40,7 @@ if [ "${DECKWM_TEST_XEPHYR:-0}" = 1 ]; then
     Xephyr "$DISPLAY" -screen "$SIZE" -dpi "$DPI" -ac -br -noreset \
         -displayfd 3 3>"$READY" >"$TMPDIR/x.log" 2>&1 &
 else
-    Xvfb "$DISPLAY" -screen 0 "${SIZE}x24" -dpi "$DPI" \
+    Xvfb "$DISPLAY" -screen 0 "${SIZE}x24" -dpi "$DPI" -noreset \
         -nolisten tcp -nolisten unix +extension Composite \
         -displayfd 3 3>"$READY" >"$TMPDIR/x.log" 2>&1 &
 fi

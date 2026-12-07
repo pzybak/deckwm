@@ -7,6 +7,7 @@
 #include "list.h"
 #include "loop.h"
 #include "output.h"
+#include "theme.h"
 #include "tree.h"
 
 #include <stdbool.h>
@@ -14,10 +15,6 @@
 #include <xcb/xcb.h>
 
 struct config;
-
-struct frame_colors {
-    uint32_t focused, unfocused, urgent;
-};
 
 struct wm {
     xcb_connection_t *conn;
@@ -40,9 +37,10 @@ struct wm {
 
     struct rect screen_rect;
     struct rect workarea;       /* screen minus dock struts */
-    struct layout_params lp;
-    struct deco_metrics deco;
-    struct frame_colors colors;
+    struct layout_params lp;    /* the focused output's */
+    struct deco_metrics deco;   /* the focused output's */
+    struct theme *theme;
+    struct loop_timer *stats_timer;
     bool focus_follows_mouse;
     /* EnterNotify events older than this request were caused by our own
      * layout changes, not by the pointer moving, and are ignored. */
@@ -105,5 +103,18 @@ void wm_send_configure_notify(struct client *c);
 
 /* The node a client lives on. */
 struct node *client_node(const struct client *c);
+
+/* Load the configured theme and work out sizes and fonts per output. */
+void wm_apply_theme(void);
+void wm_apply_theme_to_outputs(void);
+/* Decoration sizes for a client (from the output showing it). */
+const struct deco_metrics *wm_deco_for(const struct client *c);
+/* The output a client is drawn on (its node's, else the focused one). */
+struct output *wm_output_for(const struct client *c);
+/* A client's number within its node: tiled windows in screen order,
+ * then floating ones. 0 if it has no node. */
+int wm_client_tag(const struct client *c);
+/* The client with number `tag` on the current node, or NULL. */
+struct client *wm_client_by_tag(int tag);
 
 #endif

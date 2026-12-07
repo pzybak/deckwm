@@ -28,16 +28,20 @@ fb=$(frame_of "$b_WIN")
 read -r bx by bw bh <<EOF
 $(win_geom "$fb")
 EOF
+# phosphor-green: the focused window has a bright border and inverted tag
+# block; the unfocused one a dim border and no block.
 expect_eq "$(pixel 2 2)" 010803 "background in the gap"
-expect_eq "$(pixel $((bx + 40)) $((by + 10)))" 33ff66 "focused frame header"
-expect_eq "$(pixel $((ax + 40)) $((ay + 10)))" 1c8a3a "unfocused frame header"
+expect_eq "$(pixel "$bx" $((by + bh / 2)))" 33ff66 "focused border"
+expect_eq "$(pixel $((bx + 2)) $((by + 3)))" 33ff66 "focused tag block"
+expect_eq "$(pixel "$ax" $((ay + ah / 2)))" 1c8a3a "unfocused border"
+expect_eq "$(pixel $((ax + 2)) $((ay + 3)))" 010803 "no tag block when unfocused"
 expect_eq "$(pixel $((ax + aw / 2)) $((ay + ah / 2)))" 000000 "client contents"
 
-# Focus change redraws: A's header turns bright.
+# Focus change redraws: A gets the block.
 cmd focus left
 sleep 0.2
 cmd screenshot "$shot"
-expect_eq "$(pixel $((ax + 40)) $((ay + 10)))" 33ff66 "redraw after focus change"
+expect_eq "$(pixel $((ax + 2)) $((ay + 3)))" 33ff66 "redraw after focus change"
 
 # Frame timing is recorded.
 [ "$(d frames)" -gt 0 ] || fail "no frames counted"

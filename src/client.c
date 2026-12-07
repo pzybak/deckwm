@@ -296,6 +296,13 @@ void client_property_changed(struct client *c, xcb_atom_t atom)
 
 /* ---------- decorations ---------- */
 
+static bool decorated(const struct client *c);
+
+bool client_decorated(const struct client *c)
+{
+    return decorated(c);
+}
+
 static bool decorated(const struct client *c)
 {
     return c->frame && !c->fullscreen && !(c->floating && c->no_decor);
@@ -305,7 +312,7 @@ static struct deco_metrics metrics(const struct client *c)
 {
     if (!decorated(c))
         return (struct deco_metrics){ 0, 0, 0 };
-    return wm.deco;
+    return *wm_deco_for(c);
 }
 
 struct rect client_inner_rect(const struct client *c, struct rect f)
@@ -578,7 +585,7 @@ static xcb_window_t create_frame(struct client *c, const xcb_get_geometry_reply_
     uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_OVERRIDE_REDIRECT |
                     XCB_CW_EVENT_MASK;
     uint32_t vals[] = {
-        wm.colors.unfocused, 0, 1,
+        wm.theme->background, 0, 1,
         XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY |
         XCB_EVENT_MASK_ENTER_WINDOW | XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_EXPOSURE,
     };
