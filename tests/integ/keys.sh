@@ -12,6 +12,12 @@ EOF
 
 start_wm -c "$cfg"
 wait_for_log "$cfg:4: unknown modifier" || fail "config error not reported with line"
+# The mistake shows the boot panel, which holds the keyboard until a click.
+wait_until sh -c "[ \"\$($DECKWM_MSG -f boot.mode get_diag)\" = boot ]" ||
+    fail "no boot panel for the config error"
+xdotool mousemove 5 1000 click 1
+wait_until sh -c "[ \"\$($DECKWM_MSG -f boot.mode get_diag)\" = hidden ]" ||
+    fail "the boot panel did not close"
 
 xdotool key super+Return
 wait_until sh -c "$DECKWM_MSG get_tree | grep -q launched-one" ||

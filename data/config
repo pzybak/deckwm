@@ -92,8 +92,9 @@ profile timeout 30
 
 # The boot panel shows what came up (display, compositor, sound, power,
 # network, session, lock, tools, profile) at the first login after the
-# machine boots, and at any login where something fails. :diag shows the
-# same live, with frame times and recent warnings.
+# machine boots (hiding 3 s after the last check), and at any login where
+# something fails (staying until you press a key or click). :diag shows
+# the same live, with frame times and recent warnings.
 boot yes
 # Size: a percentage of the screen or pixels, and how many result rows.
 console width 50%

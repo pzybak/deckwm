@@ -1135,7 +1135,7 @@ static void on_button_press(const xcb_button_press_event_t *ev)
     wm.last_time = ev->time;
     if (notifyd_button(ev))
         return;
-    if (deck_is_open() || gridmap_is_open() || boot_diag_open()) {
+    if (deck_is_open() || gridmap_is_open() || boot_has_input()) {
         if (!deck_button(ev) && !gridmap_button(ev))
             boot_button(ev);
         xcb_allow_events(wm.conn, XCB_ALLOW_ASYNC_POINTER, ev->time);
@@ -1166,7 +1166,7 @@ static void on_key(const xcb_key_press_event_t *ev, bool release)
 {
     wm.last_time = ev->time;
     /* An open console or map has the keyboard to itself. */
-    if (deck_is_open() || gridmap_is_open() || boot_diag_open()) {
+    if (deck_is_open() || gridmap_is_open() || boot_has_input()) {
         if (!release && !deck_key(ev) && !gridmap_key(ev))
             boot_key(ev);
         return;
