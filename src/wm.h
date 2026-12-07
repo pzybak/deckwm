@@ -7,6 +7,7 @@
 #include "list.h"
 #include "loop.h"
 #include "output.h"
+#include "status.h"
 #include "theme.h"
 #include "tree.h"
 
@@ -41,6 +42,9 @@ struct wm {
     struct deco_metrics deco;   /* the focused output's */
     struct theme *theme;
     struct loop_timer *stats_timer;
+    struct status status;           /* battery, Wi-Fi, volume, ... */
+    struct status_sampler sampler;
+    struct loop_timer *status_timer;
     bool focus_follows_mouse;
     /* EnterNotify events older than this request were caused by our own
      * layout changes, not by the pointer moving, and are ignored. */
