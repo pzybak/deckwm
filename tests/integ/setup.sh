@@ -92,7 +92,8 @@ expect_eq "$($DECKWM_MSG -f compositor.effects.enabled get_diag)" true "old look
 cmp -s "$CFG" "$DECKWM_TEST_TMP/mine" || fail "quitting changed the config"
 xterm -e "$SETUP" &
 wizard
-keys Tab Tab Down Down space s
+# Past the look step to bar, then back with Shift+Tab and Backspace.
+keys Tab Tab Tab shift+Tab BackSpace Tab Down Down space s
 wait_until xterm_gone || fail "save did not close"
 expect_eq "$(cat "$CFG")" "$(sed 's/^effects yes$/effects no/' "$DECKWM_TEST_TMP/mine")" \
     "only the effects line changed"
