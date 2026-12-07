@@ -73,12 +73,211 @@ static bool c_kill(struct cmd_ctx *ctx, const struct words *w)
     return true;
 }
 
+static struct con *need_selection(struct cmd_ctx *ctx)
+{
+    struct con *c = wm_selected_con();
+    if (!c)
+        cmd_fail(ctx, "nothing is focused");
+    return c;
+}
+
+static bool c_focus(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *arg = w->v[1];
+    enum direction dir;
+    bool is_dir = direction_from_name(arg, &dir);
+    if (!is_dir && strcmp(arg, "parent") && strcmp(arg, "child"))
+        return cmd_fail(ctx, "focus takes left, right, up, down, parent or child");
+    if (ctx->dry_run)
+        return true;
+    struct con *sel = need_selection(ctx);
+    if (!sel)
+        return false;
+    if (is_dir) {
+        struct con *n = tree_neighbor(sel, dir);
+        if (n)
+            wm_focus(n->client);
+        return true;
+    }
+    if (!strcmp(arg, "parent")) {
+        if (sel->parent && sel->parent->type != CON_WORKSPACE)
+            wm.focus_con = sel->parent;
+        return true;
+    }
+    /* child: step back down toward the focused window. */
+    if (wm.focus_con) {
+        struct con *leaf = wm.focus ? wm.focus->con : NULL;
+        struct con *x = leaf;
+        while (x && x->parent != wm.focus_con)
+            x = x->parent;
+        wm.focus_con = (x && x->type != CON_WINDOW) ? x : NULL;
+    }
+    return true;
+}
+
+static bool c_move(struct cmd_ctx *ctx, const struct words *w)
+{
+    enum direction dir;
+    if (!direction_from_name(w->v[1], &dir))
+        return cmd_fail(ctx, "move takes left, right, up or down");
+    if (ctx->dry_run)
+        return true;
+    struct con *sel = need_selection(ctx);
+    if (!sel)
+        return false;
+    tree_move(sel, dir);
+    /* Cleanup may have collapsed the selected container. Keep it only if
+     * it is still above the focused window (checked without touching it). */
+    bool alive = false;
+    for (struct con *x = wm.focus ? wm.focus->con : NULL; x; x = x->parent)
+        if (x == wm.focus_con)
+            alive = true;
+    if (!alive)
+        wm.focus_con = NULL;
+    wm_arrange();
+    return true;
+}
+
+static bool parse_orientation(const char *s, enum layout *out)
+{
+    if (!strcmp(s, "h") || !strcmp(s, "horizontal"))
+        *out = LAYOUT_SPLITH;
+    else if (!strcmp(s, "v") || !strcmp(s, "vertical"))
+        *out = LAYOUT_SPLITV;
+    else
+        return false;
+    return true;
+}
+
+static bool c_split(struct cmd_ctx *ctx, const struct words *w)
+{
+    enum layout o = LAYOUT_SPLITH;
+    bool toggle = !strcmp(w->v[1], "toggle") || !strcmp(w->v[1], "t");
+    if (!toggle && !parse_orientation(w->v[1], &o))
+        return cmd_fail(ctx, "split takes h, v or toggle");
+    if (ctx->dry_run)
+        return true;
+    struct con *sel = need_selection(ctx);
+    if (!sel)
+        return false;
+    if (toggle) {
+        struct con *p = sel->type == CON_WORKSPACE ? sel : sel->parent;
+        o = p->layout == LAYOUT_SPLITH ? LAYOUT_SPLITV : LAYOUT_SPLITH;
+    }
+    tree_split(sel, o);
+    wm_arrange();
+    return true;
+}
+
+static bool c_layout(struct cmd_ctx *ctx, const struct words *w)
+{
+    enum layout l;
+    bool toggle_split = false, toggle_all = false;
+    if (!strcmp(w->v[1], "toggle")) {
+        const char *what = w->n > 2 ? w->v[2] : "split";
+        if (!strcmp(what, "split"))
+            toggle_split = true;
+        else if (!strcmp(what, "all"))
+            toggle_all = true;
+        else
+            return cmd_fail(ctx, "layout toggle takes split or all");
+    } else if (!layout_from_name(w->v[1], &l) || w->n > 2) {
+        return cmd_fail(ctx, "layout takes splith, splitv, tabbed, stacking or toggle");
+    }
+    if (ctx->dry_run)
+        return true;
+    struct con *sel = need_selection(ctx);
+    if (!sel)
+        return false;
+    if (toggle_split)
+        tree_toggle_split(sel);
+    else if (toggle_all)
+        tree_toggle_all(sel);
+    else
+        tree_set_layout(sel, l);
+    wm_arrange();
+    return true;
+}
+
+static bool c_resize(struct cmd_ctx *ctx, const struct words *w)
+{
+    bool grow;
+    if (!strcmp(w->v[1], "grow"))
+        grow = true;
+    else if (!strcmp(w->v[1], "shrink"))
+        grow = false;
+    else
+        return cmd_fail(ctx, "resize takes grow or shrink");
+    bool horiz;
+    if (!strcmp(w->v[2], "width") || !strcmp(w->v[2], "left") || !strcmp(w->v[2], "right"))
+        horiz = true;
+    else if (!strcmp(w->v[2], "height") || !strcmp(w->v[2], "up") || !strcmp(w->v[2], "down"))
+        horiz = false;
+    else
+        return cmd_fail(ctx, "resize needs width or height");
+    long amount = 10;
+    bool px = false;
+    if (w->n > 3) {
+        char *end;
+        amount = strtol(w->v[3], &end, 10);
+        if (*end || amount <= 0 || amount > 10000)
+            return cmd_fail(ctx, "resize amount must be a positive number");
+        if (w->n > 4) {
+            if (!strcmp(w->v[4], "px"))
+                px = true;
+            else if (strcmp(w->v[4], "ppt"))
+                return cmd_fail(ctx, "resize unit must be px or ppt");
+        }
+        /* i3 syntax: "10 px or 10 ppt" uses the ppt part when tiling. */
+        if (w->n > 6 && !strcmp(w->v[5], "or")) {
+            amount = strtol(w->v[6], &end, 10);
+            px = w->n > 7 && !strcmp(w->v[7], "px");
+        }
+    }
+    if (ctx->dry_run)
+        return true;
+    struct con *sel = need_selection(ctx);
+    if (!sel)
+        return false;
+    int ppt = (int)amount;
+    if (px) {
+        struct con *p = sel->parent ? sel->parent : sel;
+        int extent = horiz ? p->rect.w : p->rect.h;
+        ppt = extent > 0 ? (int)(amount * 100 / extent) : 0;
+        if (ppt < 1)
+            ppt = 1;
+    }
+    tree_resize(sel, horiz, grow ? ppt : -ppt);
+    wm_arrange();
+    return true;
+}
+
+static bool c_fullscreen(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *arg = w->n > 1 ? w->v[1] : "toggle";
+    if (strcmp(arg, "toggle") && strcmp(arg, "enable") && strcmp(arg, "disable"))
+        return cmd_fail(ctx, "fullscreen takes toggle, enable or disable");
+    if (ctx->dry_run)
+        return true;
+    if (!wm.focus)
+        return cmd_fail(ctx, "no focused window");
+    bool on = !strcmp(arg, "toggle") ? !wm.focus->con->fullscreen : !strcmp(arg, "enable");
+    wm_set_fullscreen(wm.focus, on);
+    return true;
+}
+
 const struct cmd_def cmd_table[] = {
     { "nop", 0, -1, c_nop, "nop [comment]" },
     { "exec", 1, -1, c_exec, "exec [--no-startup-id] COMMAND" },
     { "exit", 0, 0, c_exit, "exit" },
     { "reload", 0, 0, c_reload, "reload" },
     { "kill", 0, 1, c_kill, "kill [window|client]" },
+    { "focus", 1, 1, c_focus, "focus left|right|up|down|parent|child" },
+    { "move", 1, 1, c_move, "move left|right|up|down" },
+    { "split", 1, 1, c_split, "split h|v|toggle" },
+    { "layout", 1, 2, c_layout, "layout splith|splitv|tabbed|stacking|toggle [split|all]" },
+    { "resize", 2, 7, c_resize, "resize grow|shrink width|height [N [px|ppt]]" },
+    { "fullscreen", 0, 1, c_fullscreen, "fullscreen [toggle|enable|disable]" },
     { NULL, 0, 0, NULL, NULL },
 };
 

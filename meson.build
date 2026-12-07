@@ -44,6 +44,7 @@ core_src = files(
   'src/json.c',
   'src/log.c',
   'src/loop.c',
+  'src/tree.c',
   'src/words.c',
 )
 

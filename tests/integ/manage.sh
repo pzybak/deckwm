@@ -10,7 +10,8 @@ wait_for_log "managed $early_WIN" || fail "existing window not adopted"
 spawn_client a --size 300x200
 wait_until win_mapped "$a_WIN" || fail "new window not mapped"
 wait_for_log "managed $a_WIN" || fail "new window not managed"
-expect_eq "$(win_geom "$a_WIN")" "0 0 1920 1080" "managed window geometry"
+# Tiled next to the adopted window, inside the 8px gap.
+expect_eq "$(win_geom "$a_WIN" | cut -d' ' -f2,4)" "8 1064" "managed window geometry"
 
 xprop -root _NET_CLIENT_LIST | grep -q "$(printf '%#x' "$a_WIN")" ||
     fail "_NET_CLIENT_LIST missing new window"

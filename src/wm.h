@@ -4,6 +4,7 @@
 
 #include "list.h"
 #include "loop.h"
+#include "tree.h"
 
 #include <stdbool.h>
 #include <xcb/xcb.h>
@@ -12,6 +13,8 @@ struct config;
 
 struct client {
     struct list link;           /* wm.clients */
+    struct con *con;            /* tiling leaf */
+    bool mapped;                /* we have mapped it (not hidden) */
     xcb_window_t win;
     int x, y, w, h;             /* last geometry we gave the window */
     int ignore_unmaps;          /* UnmapNotify events caused by us */
@@ -29,6 +32,11 @@ struct wm {
     struct loop *loop;
     struct list clients;
     struct client *focus;
+    /* A container selected with `focus parent`; NULL when a window is
+     * the selection. Commands act on it instead of the focused window. */
+    struct con *focus_con;
+    struct con *ws;             /* the current node's tiling tree */
+    struct layout_params lp;
     struct config *config;
     const char *config_path;    /* from -c, or NULL to search */
     xcb_timestamp_t last_time;  /* latest server time seen in an event */
@@ -54,8 +62,16 @@ void wm_run_autostart(void);
 
 struct client *wm_find_client(xcb_window_t win);
 void wm_focus(struct client *c);
+/* Lay out the tree and push geometry and visibility to X. */
+void wm_arrange(void);
+/* The con commands act on: wm.focus_con if set, else the focused window's
+ * con, else NULL. */
+struct con *wm_selected_con(void);
 /* Ask a client to close (WM_DELETE_WINDOW) or, if force or unsupported,
  * kill its connection. */
 void wm_close_client(struct client *c, bool force);
+/* Make a window fullscreen on its output, or back to tiled. Only one
+ * window per node is fullscreen at a time. */
+void wm_set_fullscreen(struct client *c, bool on);
 
 #endif

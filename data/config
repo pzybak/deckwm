@@ -25,3 +25,29 @@ bindsym $mod+Return exec $term
 bindsym $mod+Shift+q kill
 bindsym $mod+Shift+c reload
 bindsym $mod+Shift+e exit
+
+# Windows inside a node: focus with hjkl, move with Shift+hjkl.
+bindsym $mod+h focus left
+bindsym $mod+j focus down
+bindsym $mod+k focus up
+bindsym $mod+l focus right
+bindsym $mod+Shift+h move left
+bindsym $mod+Shift+j move down
+bindsym $mod+Shift+k move up
+bindsym $mod+Shift+l move right
+bindsym $mod+a focus parent
+bindsym $mod+z focus child
+
+# Splits and layouts.
+bindsym $mod+b split h
+bindsym $mod+v split v
+bindsym $mod+s layout stacking
+bindsym $mod+w layout tabbed
+bindsym $mod+e layout toggle split
+bindsym $mod+f fullscreen toggle
+
+# Resize: Ctrl+h/l narrower/wider, Ctrl+j/k taller/shorter.
+bindsym $mod+Ctrl+h resize shrink width 5 ppt
+bindsym $mod+Ctrl+l resize grow width 5 ppt
+bindsym $mod+Ctrl+j resize grow height 5 ppt
+bindsym $mod+Ctrl+k resize shrink height 5 ppt

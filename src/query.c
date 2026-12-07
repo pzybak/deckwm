@@ -26,9 +26,50 @@ static void dump_client(struct json_writer *w, const struct client *c)
     jw_obj_end(w);
 }
 
+static void dump_rect(struct json_writer *w, const char *key, struct rect r)
+{
+    jw_key(w, key);
+    jw_obj_begin(w);
+    jw_key(w, "x"); jw_int(w, r.x);
+    jw_key(w, "y"); jw_int(w, r.y);
+    jw_key(w, "w"); jw_int(w, r.w);
+    jw_key(w, "h"); jw_int(w, r.h);
+    jw_obj_end(w);
+}
+
+static void dump_con(struct json_writer *w, const struct con *c)
+{
+    static const char *const types[] = { "workspace", "split", "window" };
+    jw_obj_begin(w);
+    jw_key(w, "type"); jw_str(w, types[c->type]);
+    if (c->type == CON_WINDOW) {
+        const struct client *cl = c->client;
+        jw_key(w, "window"); jw_int(w, cl->win);
+        jw_key(w, "class"); jw_str(w, cl->class);
+        jw_key(w, "fullscreen"); jw_bool(w, c->fullscreen);
+    } else {
+        jw_key(w, "layout"); jw_str(w, layout_name(c->layout));
+    }
+    jw_key(w, "percent"); jw_num(w, c->percent);
+    jw_key(w, "visible"); jw_bool(w, c->visible);
+    jw_key(w, "selected"); jw_bool(w, c == wm_selected_con());
+    dump_rect(w, "rect", c->rect);
+    if (c->type != CON_WINDOW) {
+        jw_key(w, "children");
+        jw_arr_begin(w);
+        const struct con *ch;
+        list_for_each(ch, &c->children, link)
+            dump_con(w, ch);
+        jw_arr_end(w);
+    }
+    jw_obj_end(w);
+}
+
 static void dump_tree(struct json_writer *w)
 {
     jw_obj_begin(w);
+    jw_key(w, "tree");
+    dump_con(w, wm.ws);
     jw_key(w, "clients");
     jw_arr_begin(w);
     struct client *c;
@@ -42,6 +83,9 @@ static void run_command(const char *cmd, struct json_writer *w)
 {
     char *err = NULL;
     bool ok = cmd_run(cmd, &err);
+    /* Round-trip so the server has applied every request the command made
+     * before the caller sees the reply and inspects the screen. */
+    free(xcb_get_input_focus_reply(wm.conn, xcb_get_input_focus(wm.conn), NULL));
     jw_obj_begin(w);
     jw_key(w, "success");
     jw_bool(w, ok);
