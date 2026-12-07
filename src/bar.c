@@ -88,14 +88,12 @@ bool bar_field_text(enum bar_field f, const struct bar_input *in, char *label, s
             snprintf(value, vlen, "OFFLINE");
             return true;
         }
+        /* Signal strength is drawn as a meter (bar_wifi_level), not text. */
         char rx[16], tx[16];
         rate(rx, sizeof rx, w->rx_kbs);
         rate(tx, sizeof tx, w->tx_kbs);
-        if (w->signal_dbm)
-            snprintf(value, vlen, "%ddBm " UP "%s " DOWN "%s", w->signal_dbm, tx, rx);
-        else
-            snprintf(value, vlen, UP "%s " DOWN "%s", tx, rx);
-        return w->signal_dbm && w->signal_dbm < -80;
+        snprintf(value, vlen, UP "%s " DOWN "%s", tx, rx);
+        return false;
     }
     case BF_VPN:
         snprintf(label, llen, "VPN");
@@ -160,6 +158,21 @@ bool bar_field_text(enum bar_field f, const struct bar_input *in, char *label, s
     return false;
 }
 
+int bar_wifi_level(const struct status *st)
+{
+    const struct wifi *w = &st->wifi;
+    if (!w->present || !w->connected)
+        return -1;
+    if (w->signal_dbm) {
+        int d = w->signal_dbm;
+        return d >= -55 ? 4 : d >= -67 ? 3 : d >= -75 ? 2 : d >= -85 ? 1 : 0;
+    }
+    if (w->quality >= 0)
+        return w->quality >= 80 ? 4 : w->quality >= 55 ? 3 : w->quality >= 30 ? 2
+             : w->quality >= 10 ? 1 : 0;
+    return -1;
+}
+
 /* ---------- drawing ---------- */
 
 static void push_rect(struct deco *d, int x, int y, int w, int h, uint32_t c)
@@ -221,6 +234,26 @@ static void minimap(struct deco *d, const struct theme *t, const struct bar_inpu
     }
 }
 
+/* Four bars of rising height, lit up to the signal level. */
+static int meter_width(const struct bar_metrics *m)
+{
+    int bw = m->ascent / 5 > 2 ? m->ascent / 5 : 2;
+    return 4 * bw + 3 * (bw / 2 > 1 ? bw / 2 : 1);
+}
+
+static void meter(struct deco *d, const struct theme *t, const struct bar_metrics *m,
+                  int x, int baseline, int level)
+{
+    int bw = m->ascent / 5 > 2 ? m->ascent / 5 : 2;
+    int gap = bw / 2 > 1 ? bw / 2 : 1;
+    int h = m->ascent;
+    uint32_t lit = level <= 1 ? t->alert : t->bar_text;
+    for (int i = 0; i < 4; i++) {
+        int bh = h * (i + 1) / 4;
+        push_rect(d, x + i * (bw + gap), baseline - bh, bw, bh, i < level ? lit : t->bar_label);
+    }
+}
+
 static bool vertical(enum bar_side s)
 {
     return s == BAR_LEFT || s == BAR_RIGHT;
@@ -233,9 +266,10 @@ int bar_thickness(const struct theme *t, const struct bar_metrics *m, enum bar_s
         return 0;
     if (!vertical(side))
         return m->line + 2 * m->pad + m->border;
-    /* Stacked: as narrow as the widest reading ("-61dBm"); the clock is
-     * split over two lines so it doesn't set the width. */
-    return measure(mctx, "-61dBm") + m->pad + m->border;
+    /* Stacked: as narrow as the widest reading (traffic like "▼340k");
+     * the clock is split over two lines so it doesn't set the width. */
+    int a = measure(mctx, DOWN "340k"), b = measure(mctx, "00:00");
+    return (a > b ? a : b) + m->pad + m->border;
 }
 
 void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *m,
@@ -307,6 +341,8 @@ void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *
                 continue;
             total += (count ? sepw : 0) + measure(mctx, label) + (*label && *value ? measure(mctx, " ") : 0) +
                      measure(mctx, value);
+            if (f->f[i] == BF_WIFI && bar_wifi_level(in->st) >= 0)
+                total += meter_width(m) + measure(mctx, " ");
             count++;
         }
         int rx = right_end - total;
@@ -326,6 +362,11 @@ void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *
             if (*label) {
                 push_text(d, label, rx, base, right_end - rx, t->bar_label);
                 rx += measure(mctx, label) + (*value ? measure(mctx, " ") : 0);
+            }
+            int level = f->f[i] == BF_WIFI ? bar_wifi_level(in->st) : -1;
+            if (level >= 0) {
+                meter(d, t, m, rx, base, level);
+                rx += meter_width(m) + measure(mctx, " ");
             }
             push_text(d, value, rx, base, right_end - rx, alert ? t->alert : t->bar_text);
             rx += measure(mctx, value);
@@ -372,6 +413,11 @@ void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *
                 continue;
             CENTER(label, y, t->bar_label);
             y += m->line;
+            int level = bf == BF_WIFI ? bar_wifi_level(in->st) : -1;
+            if (level >= 0) {
+                meter(d, t, m, inner_x + (w - meter_width(m)) / 2, y + m->ascent, level);
+                y += m->line;
+            }
             /* Values wrap at spaces, one reading per line. */
             char *save = NULL, *tok = strtok_r(value, " ", &save);
             while (tok) {
