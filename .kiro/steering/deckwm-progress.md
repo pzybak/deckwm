@@ -27,8 +27,24 @@ after Neuromancer-era cyberpunk. Target: ThinkPad T490 (Intel UHD 620,
   nl80211 SSID, real tray apps and real frame times are untested until the
   T490 (Task 24).
 
-## Status (as of commit e7a560a)
-Tasks 1-19 done, approved and committed; 36 test suites pass in both builds.
+## Status (as of commit 174a24d)
+Tasks 1-21 done, approved and committed; 40 test suites pass in both builds.
+- Task 21 approved: lock screen. xsecurelock locks; deckwm helpers
+  auth_deckwm / saver_deckwm (libexecdir/deckwm, or DECKWM_LIBEXEC_DIR)
+  draw it on the CPU (core lockui.c + raster.c, WM lock.c, lockhelper.c).
+  Super+Escape; `lock idle 10` (0 = never), `lock dpms 60`. Header shows
+  username (no "ICE" label). 8 cells light a random 2-6 pattern per key and
+  never reveal the count. Failed tries persist in
+  $XDG_RUNTIME_DIR/deckwm/lock-state. logind via sd-bus (delay inhibitor as
+  XSS_SLEEP_LOCK_FD, Session.Lock, SetLockedHint); ScreenSaver
+  Inhibit/UnInhibit. No idle lock under focused fullscreen or an inhibitor.
+  Idle lock needs xcb-screensaver (optional at build; missing in WSL, so
+  untested). Test tools: tools/fake-logind.c, notify-test --inhibit,
+  DECKWM_LOCK_DEBUG, XSECURELOCK_AUTHPROTO. run.sh unsets WAYLAND_DISPLAY.
+  Use `pgrep -x` in tests (`-f` matches the sh -c line).
+- Task 20 approved: notifications (sd-bus, core notify.c + notifyd.c),
+  top-right, 3 cards, `notify position` / `notify timeout`, no images,
+  Super+n / Super+Shift+n / Super+Ctrl+n, DND, `:notifications` history.
 - Task 18: grid map overview (Super+g, gridmap.c + core map.c) and a
   tileable `map window` (Super+Shift+g), drawings not thumbnails.
 - Task 19: laptop keys (laptop.c + core osd.c): volume via libpulse up to
@@ -61,9 +77,12 @@ Tasks 1-19 done, approved and committed; 36 test suites pass in both builds.
     1080p with effects) on the T490.
 
 ## Code map
-- X-free core (libdeckwm-core, unit tested): bar, buf, config, deco, fx,
-  grid, ipc_proto, json, log, loop, procstat, status, text, theme, tree, words.
-- WM: atoms, client, commands, comp, floating (scratchpad, ICE), ipc, keys,
-  main, output, query, restart, spawn, tray, volume, wifi, wm.
+- X-free core (libdeckwm-core, unit tested): bar, buf, config, console,
+  deco, desktop, fx, grid, ipc_proto, json, lockui, log, loop, map, notify,
+  osd, procstat, raster, status, text, theme, tree, words.
+- WM: atoms, client, commands, comp, deck, floating (scratchpad, ICE),
+  gridmap, ipc, keys, laptop, lock, main, notifyd, output, query, restart,
+  spawn, tray, volume, wifi, wm. Lock helpers: lockhelper, auth_deckwm,
+  saver_deckwm.
 - Data: data/config (embedded default config), data/themes/*.theme,
   data/fonts (VT323, Share Tech Mono + OFL texts).
