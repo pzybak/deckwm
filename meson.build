@@ -41,6 +41,7 @@ core_deps = [cc.find_library('m'), xkbcommon]
 core_src = files(
   'src/buf.c',
   'src/config.c',
+  'src/grid.c',
   'src/ipc_proto.c',
   'src/json.c',
   'src/log.c',

@@ -5,6 +5,7 @@ unit_tests = {
   'words' : files('unit/test_words.c'),
   'config' : files('unit/test_config.c'),
   'tree' : files('unit/test_tree.c'),
+  'grid' : files('unit/test_grid.c'),
 }
 
 foreach name, src : unit_tests
@@ -33,6 +34,7 @@ if get_option('integration_tests') and xvfb.found()
     'default_config',
     'tiling',
     'compat',
+    'grid',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,

@@ -1,5 +1,6 @@
 #include "wm.h"
 #include "atoms.h"
+#include "buf.h"
 #include "commands.h"
 #include "config.h"
 #include "keys.h"
@@ -46,17 +47,88 @@ static void log_x_error(const xcb_generic_error_t *e)
 
 /* ---------- nodes ---------- */
 
-static struct node *node_new(int gx, int gy)
+static bool node_has_windows(const struct node *n)
 {
-    struct node *n = calloc(1, sizeof *n);
+    return con_window_count(n->ws) > 0 || !list_empty(&n->floating);
+}
+
+const char *wm_node_label(const struct node *n, char *buf, size_t len)
+{
+    if (n->name)
+        return n->name;
+    return grid_coords(n, buf, len);
+}
+
+/* EWMH desktops: live nodes in the order they came into existence. */
+static void update_desktops(void)
+{
+    struct node *live[256];
+    size_t n = grid_live_nodes(&wm.grid, live, 256);
+    uint32_t count = (uint32_t)n, current = 0;
+    struct buf names = BUF_INIT;
+    for (size_t i = 0; i < n; i++) {
+        char tmp[16];
+        const char *label = wm_node_label(live[i], tmp, sizeof tmp);
+        buf_append(&names, label, strlen(label) + 1);
+        if (live[i] == wm.cur)
+            current = (uint32_t)i;
+    }
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                        atoms._NET_NUMBER_OF_DESKTOPS, XCB_ATOM_CARDINAL, 32, 1, &count);
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                        atoms._NET_CURRENT_DESKTOP, XCB_ATOM_CARDINAL, 32, 1, &current);
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                        atoms._NET_DESKTOP_NAMES, atoms.UTF8_STRING, 8,
+                        (uint32_t)names.len, names.data ? names.data : "");
+    buf_free(&names);
+    uint32_t geo[2] = { (uint32_t)wm.screen_rect.w, (uint32_t)wm.screen_rect.h };
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                        atoms._NET_DESKTOP_GEOMETRY, XCB_ATOM_CARDINAL, 32, 2, geo);
+    struct client *c;
+    list_for_each(c, &wm.clients, link) {
+        uint32_t d = 0xFFFFFFFF; /* docks and sticky windows: all desktops */
+        for (size_t i = 0; c->node && !c->sticky && i < n; i++)
+            if (live[i] == c->node)
+                d = (uint32_t)i;
+        xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, c->win,
+                            atoms._NET_WM_DESKTOP, XCB_ATOM_CARDINAL, 32, 1, &d);
+    }
+}
+
+static struct node *desktop_node(uint32_t index)
+{
+    struct node *live[256];
+    size_t n = grid_live_nodes(&wm.grid, live, 256);
+    return index < n ? live[index] : NULL;
+}
+
+void wm_refresh_node(struct node *n)
+{
     if (!n)
-        abort();
-    n->gx = gx;
-    n->gy = gy;
-    n->ws = con_new_workspace();
-    list_init(&n->floating);
-    list_append(&wm.nodes, &n->link);
-    return n;
+        return;
+    grid_set_live(&wm.grid, n, n == wm.cur || node_has_windows(n));
+    if (!n->live)
+        grid_collect(&wm.grid, n);
+    update_desktops();
+}
+
+void wm_move_client_to_node(struct client *c, struct node *dst)
+{
+    struct node *src = c->node;
+    if (!src || src == dst)
+        return;
+    if (c->con) {
+        tree_remove_window(c->con);
+        wm.focus_con = NULL;
+        c->node = dst;
+        tree_insert_window(dst->ws, c->con);
+    } else if (c->floating) {
+        list_remove(&c->float_link);
+        c->node = dst;
+        list_append(&dst->floating, &c->float_link);
+    }
+    wm_refresh_node(dst);
+    wm_refresh_node(src);
 }
 
 struct node *client_node(const struct client *c)
@@ -184,7 +256,7 @@ static void restack(void)
 void wm_arrange(void)
 {
     struct node *n;
-    list_for_each(n, &wm.nodes, link) {
+    list_for_each(n, &wm.grid.nodes, link) {
         bool shown = n == wm.cur;
         if (shown) {
             tree_layout(n->ws, wm.workarea, wm.screen_rect, &wm.lp);
@@ -279,9 +351,15 @@ void wm_focus(struct client *c)
 
 void wm_show_node(struct node *n)
 {
-    if (n == wm.cur)
+    if (!n || n == wm.cur)
         return;
+    struct node *old = wm.cur;
     wm.cur = n;
+    wm.focus_con = NULL;
+    char tmp[16];
+    log_debug("jack in to node %s", grid_coords(n, tmp, sizeof tmp));
+    wm_refresh_node(n);
+    wm_refresh_node(old);   /* may free it */
     wm_arrange();
     wm_focus(wm_next_focus_candidate());
 }
@@ -483,6 +561,11 @@ static void on_client_message(const xcb_client_message_event_t *ev)
         wm_set_frame_extents_for(ev->window);
         return;
     }
+    if (ev->type == atoms._NET_CURRENT_DESKTOP) {
+        /* A pager switching desktops: jack in to that node. */
+        wm_show_node(desktop_node(ev->data.data32[0]));
+        return;
+    }
     struct client *c = client_find(ev->window);
     if (!c)
         return;
@@ -504,6 +587,15 @@ static void on_client_message(const xcb_client_message_event_t *ev)
         }
     } else if (ev->type == atoms._NET_CLOSE_WINDOW) {
         client_close(c, false);
+    } else if (ev->type == atoms._NET_WM_DESKTOP) {
+        struct node *dst = desktop_node(d[0]);
+        if (dst && c->node) {
+            bool was_focus = c == wm.focus;
+            wm_move_client_to_node(c, dst);
+            wm_arrange();
+            if (was_focus)
+                wm_focus(wm_next_focus_candidate());
+        }
     }
 }
 
@@ -763,7 +855,6 @@ static void adopt_existing(void)
 int wm_init(const char *display, const char *config_path)
 {
     list_init(&wm.clients);
-    list_init(&wm.nodes);
     wm.config_path = config_path;
     int screen_num;
     wm.conn = xcb_connect(display, &screen_num);
@@ -802,17 +893,20 @@ int wm_init(const char *display, const char *config_path)
     wm.lp = (struct layout_params){ .gap = 8, .tab_height = 22 };
     wm.deco = (struct deco_metrics){ .border = 1, .header = 22, .footer = 0 };
     wm.colors = (struct frame_colors){ 0x33ff66, 0x1c8a3a, 0xffffff };
-    wm.cur = node_new(0, 0);
 
     wm.config = wm_load_config(config_path);
     if (!wm.config)
         return -1;
+    /* Start in the middle of the grid so every direction is open. */
+    grid_init(&wm.grid, wm.config->grid_cols, wm.config->grid_rows);
+    wm.cur = grid_ensure(&wm.grid, (wm.grid.cols - 1) / 2, (wm.grid.rows - 1) / 2);
     apply_config();
 
     xcb_grab_server(wm.conn);
     setup_ewmh();
     adopt_existing();
     xcb_ungrab_server(wm.conn);
+    wm_refresh_node(wm.cur);
     wm_update_struts();
     keys_grab(wm.config);
     xcb_flush(wm.conn);
@@ -858,12 +952,8 @@ void wm_fini(void)
         xcb_flush(wm.conn);
     }
     keys_fini();
-    struct node *n, *tn;
-    list_for_each_safe(n, tn, &wm.nodes, link) {
-        con_free_tree(n->ws);
-        free(n->name);
-        free(n);
-    }
+    if (wm.grid.nodes.next)
+        grid_fini(&wm.grid);
     config_free(wm.config);
     if (wm.conn)
         xcb_disconnect(wm.conn);

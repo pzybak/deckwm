@@ -660,6 +660,7 @@ void client_manage(xcb_window_t win, bool at_startup)
 
     client_update_net_wm_state(c);
     wm_client_list_changed();
+    wm_refresh_node(c->node);
     wm_arrange();
     /* Windows adopted at startup don't steal focus from each other. */
     if (!at_startup || !wm.focus)
@@ -713,8 +714,11 @@ void client_unmanage(struct client *c, bool destroyed)
     if (c->frame)
         xcb_destroy_window(wm.conn, c->frame);
     bool was_dock = c->type == WTYPE_DOCK;
+    struct node *node = c->node;
     wm_client_forget(c);
     client_free(c);
+    if (node)
+        wm_refresh_node(node);
     if (was_dock)
         wm_update_struts();
     if (had_focus)

@@ -45,6 +45,6 @@ integration test in `tests/integ/` checks it on every build; "Manual" means
 | Firefox | Opens tiled; File > Open dialog floats over it; video fullscreen (F) covers the screen and Esc restores |
 | GTK file chooser (`zenity --file-selection`) | Floats centered, keyboard focus in the dialog |
 | Electron app (e.g. VS Code) | Tiles; menus and tooltips appear in place; closing with `$mod+Shift+q` asks to save |
-| Java Swing (`jconsole` or any Swing app) | Window content isn't grey; focus works on click. If grey, set `_JAVA_AWT_WM_NONREPARENTING=1` (deckwm sets this for children; see Task 24) |
+| Java Swing (`jconsole` or any Swing app) | Window content isn't grey; focus works on click. deckwm reparents, so Java's usual grey-window workaround shouldn't be needed; a failure here is a deckwm bug to fix in Task 24 |
 | mpv | `mpv --fs file` is fullscreen at once; `f` toggles |
 | xterm / kitty | Resizing a tile updates rows and columns (`stty size`) |

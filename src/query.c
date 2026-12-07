@@ -91,6 +91,45 @@ static void dump_tree(struct json_writer *w)
     jw_obj_end(w);
 }
 
+static void dump_node(struct json_writer *w, const struct node *n)
+{
+    char tmp[16];
+    jw_obj_begin(w);
+    jw_key(w, "coords"); jw_str(w, grid_coords(n, tmp, sizeof tmp));
+    jw_key(w, "x"); jw_int(w, n->gx + 1);
+    jw_key(w, "y"); jw_int(w, n->gy + 1);
+    jw_key(w, "name"); jw_str(w, n->name);
+    jw_key(w, "label"); jw_str(w, wm_node_label(n, tmp, sizeof tmp));
+    jw_key(w, "slot"); jw_int(w, n->slot);
+    jw_key(w, "pinned"); jw_bool(w, n->pinned);
+    jw_key(w, "live"); jw_bool(w, n->live);
+    jw_key(w, "current"); jw_bool(w, n == wm.cur);
+    size_t windows = con_window_count(n->ws) + list_length(&n->floating);
+    bool urgent = false;
+    const struct client *c;
+    list_for_each(c, &wm.clients, link)
+        if (c->node == n && c->urgent)
+            urgent = true;
+    jw_key(w, "windows"); jw_int(w, (int64_t)windows);
+    jw_key(w, "urgent"); jw_bool(w, urgent);
+    jw_obj_end(w);
+}
+
+static void dump_grid(struct json_writer *w)
+{
+    jw_obj_begin(w);
+    jw_key(w, "cols"); jw_int(w, wm.grid.cols);
+    jw_key(w, "rows"); jw_int(w, wm.grid.rows);
+    jw_key(w, "current"); dump_node(w, wm.cur);
+    jw_key(w, "nodes");
+    jw_arr_begin(w);
+    const struct node *n;
+    list_for_each(n, &wm.grid.nodes, link)
+        dump_node(w, n);
+    jw_arr_end(w);
+    jw_obj_end(w);
+}
+
 static void run_command(const char *cmd, struct json_writer *w)
 {
     char *err = NULL;
@@ -120,6 +159,9 @@ void query_handle_ipc(uint32_t type, const char *payload, size_t len,
         break;
     case IPC_GET_TREE:
         dump_tree(&w);
+        break;
+    case IPC_GET_GRID:
+        dump_grid(&w);
         break;
     case IPC_GET_VERSION:
         jw_obj_begin(&w);

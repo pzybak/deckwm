@@ -26,6 +26,39 @@ bindsym $mod+Shift+q kill
 bindsym $mod+Shift+c reload
 bindsym $mod+Shift+e exit
 
+# The grid: arrows jack in to the neighboring node, Shift+arrows carry the
+# focused window there. Nodes appear when you move into empty space.
+bindsym $mod+Left jack left
+bindsym $mod+Right jack right
+bindsym $mod+Up jack up
+bindsym $mod+Down jack down
+bindsym $mod+Shift+Left carry left
+bindsym $mod+Shift+Right carry right
+bindsym $mod+Shift+Up carry up
+bindsym $mod+Shift+Down carry down
+
+# Number keys jump to nodes in the order they came into existence.
+# Ctrl+N pins key N to the current node; Ctrl+0 releases its pin.
+bindsym $mod+1 jack 1
+bindsym $mod+2 jack 2
+bindsym $mod+3 jack 3
+bindsym $mod+4 jack 4
+bindsym $mod+5 jack 5
+bindsym $mod+6 jack 6
+bindsym $mod+7 jack 7
+bindsym $mod+8 jack 8
+bindsym $mod+9 jack 9
+bindsym $mod+Ctrl+1 pin 1
+bindsym $mod+Ctrl+2 pin 2
+bindsym $mod+Ctrl+3 pin 3
+bindsym $mod+Ctrl+4 pin 4
+bindsym $mod+Ctrl+5 pin 5
+bindsym $mod+Ctrl+6 pin 6
+bindsym $mod+Ctrl+7 pin 7
+bindsym $mod+Ctrl+8 pin 8
+bindsym $mod+Ctrl+9 pin 9
+bindsym $mod+Ctrl+0 unpin
+
 # Windows inside a node: focus with hjkl, move with Shift+hjkl.
 bindsym $mod+h focus left
 bindsym $mod+j focus down

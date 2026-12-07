@@ -3,6 +3,7 @@
 #define DECKWM_WM_H
 
 #include "client.h"
+#include "grid.h"
 #include "list.h"
 #include "loop.h"
 #include "tree.h"
@@ -12,19 +13,6 @@
 #include <xcb/xcb.h>
 
 struct config;
-
-/* One cell of the matrix grid: its own tiling tree and floating windows. */
-struct node {
-    struct list link;           /* wm.nodes */
-    int gx, gy;                 /* grid coordinates, 0-based */
-    char *name;                 /* NULL = show coordinates */
-    struct con *ws;
-    struct list floating;       /* clients, bottom to top */
-    int slot;                   /* Super+N key, 1-9, or 0 */
-    bool pinned;                /* slot set by the user */
-    bool live;                  /* exists: has windows or is shown */
-    uint64_t born;              /* order it came into existence */
-};
 
 struct frame_colors {
     uint32_t focused, unfocused, urgent;
@@ -43,7 +31,7 @@ struct wm {
      * the selection. Commands act on it instead of the focused window. */
     struct con *focus_con;
 
-    struct list nodes;
+    struct grid grid;
     struct node *cur;           /* node shown on the focused output */
 
     struct rect screen_rect;
@@ -79,6 +67,15 @@ void wm_arrange(void);
 struct con *wm_selected_con(void);
 /* Make n the current node and focus its last focused window. */
 void wm_show_node(struct node *n);
+/* Move a window to another node (tiled windows go next to that node's
+ * focused window). Does not change which node is shown. */
+void wm_move_client_to_node(struct client *c, struct node *dst);
+/* Re-evaluate whether n exists (windows or shown) and update numbering,
+ * EWMH desktops, and garbage-collect it if nothing keeps it. n may be
+ * freed: don't use it afterwards. */
+void wm_refresh_node(struct node *n);
+/* A node's display name: its name, or "x,y". */
+const char *wm_node_label(const struct node *n, char *buf, size_t len);
 
 /* Hooks used by client.c. */
 bool wm_is_own_window(xcb_window_t win);
