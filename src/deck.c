@@ -6,6 +6,7 @@
 #include "console.h"
 #include "desktop.h"
 #include "floating.h"
+#include "gridmap.h"
 #include "ipc.h"
 #include "ipc_proto.h"
 #include "json.h"
@@ -468,6 +469,9 @@ static void add_cmd_args(const struct cmd_def *c)
     } else if (!strcmp(c->name, "effects")) {
         static const char *const w[] = { "toggle", "on", "off", NULL };
         add_words(c->name, w, &order);
+    } else if (!strcmp(c->name, "map")) {
+        static const char *const w[] = { "window", NULL };
+        add_words(c->name, w, &order);
     } else if (!strcmp(c->name, "console")) {
         static const char *const w[] = { "command", "shell", NULL };
         add_words(c->name, w, &order);
@@ -722,7 +726,7 @@ const struct deco *deck_ops(struct font **font, struct rect *r, struct rect *cli
 
 /* ---------- open / close ---------- */
 
-static bool grab(void)
+bool overlay_grab(void)
 {
     /* Another client may hold the keyboard for a moment (a menu closing,
      * a key still down); try for up to half a second, like rofi. */
@@ -757,7 +761,8 @@ static bool open_common(const char *initial, const char **err)
         *err = "no output to show the console on";
         return false;
     }
-    if (!grab()) {
+    gridmap_close(); /* one overlay at a time */
+    if (!overlay_grab()) {
         *err = "another program holds the keyboard";
         return false;
     }
@@ -772,6 +777,20 @@ static bool open_common(const char *initial, const char **err)
     refilter();
     comp_overlay_opened();
     return true;
+}
+
+void overlay_ungrab(void)
+{
+    xcb_ungrab_keyboard(wm.conn, XCB_CURRENT_TIME);
+    xcb_ungrab_pointer(wm.conn, XCB_CURRENT_TIME);
+}
+
+bool deck_open_text(const char *initial, const char **err)
+{
+    if (d.open)
+        deck_close();
+    d.dmenu = false;
+    return open_common(initial, err);
 }
 
 bool deck_toggle(enum deck_start how, const char **err)
@@ -823,8 +842,7 @@ void deck_close(void)
         return;
     dmenu_reply(NULL);
     d.open = false;
-    xcb_ungrab_keyboard(wm.conn, XCB_CURRENT_TIME);
-    xcb_ungrab_pointer(wm.conn, XCB_CURRENT_TIME);
+    overlay_ungrab();
     citem_list_clear(&d.items);
     free(d.idx);
     d.idx = NULL;

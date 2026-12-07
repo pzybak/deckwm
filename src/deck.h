@@ -19,7 +19,13 @@ enum deck_start { DECK_APPS, DECK_COMMAND, DECK_SHELL };
 
 /* Open (or close, if open). False with *err set (static) if it can't. */
 bool deck_toggle(enum deck_start how, const char **err);
+/* Open with this text already typed (e.g. ":name --node 4,2 "). */
+bool deck_open_text(const char *initial, const char **err);
 void deck_close(void);
+
+/* Keyboard and pointer for an overlay (console or grid map). */
+bool overlay_grab(void);
+void overlay_ungrab(void);
 bool deck_is_open(void);
 void deck_fini(void);
 

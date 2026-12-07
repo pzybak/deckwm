@@ -13,6 +13,7 @@ rm -rf /tmp/shots
 script=tools/theme-shots.sh
 [ "${1:-}" = fx ] && script=tools/fx-shots.sh
 [ "${1:-}" = console ] && script=tools/console-shots.sh
+[ "${1:-}" = map ] && script=tools/map-shots.sh
 SHOTS_OUT=/tmp/shots DECKWM_TESTCLIENT=build/tests/deckwm-testclient \
     DECKWM_MSG=build/deckwm-msg sh tests/integ/run.sh build/deckwm "$script"
 mkdir -p docs/screenshots

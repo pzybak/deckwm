@@ -6,6 +6,7 @@
 #include "config.h"
 #include "deck.h"
 #include "floating.h"
+#include "gridmap.h"
 #include "keys.h"
 #include "log.h"
 #include "restart.h"
@@ -1125,8 +1126,9 @@ static void on_enter_notify(const xcb_enter_notify_event_t *ev)
 static void on_button_press(const xcb_button_press_event_t *ev)
 {
     wm.last_time = ev->time;
-    if (deck_is_open()) {
-        deck_button(ev);
+    if (deck_is_open() || gridmap_is_open()) {
+        if (!deck_button(ev))
+            gridmap_button(ev);
         xcb_allow_events(wm.conn, XCB_ALLOW_ASYNC_POINTER, ev->time);
         return;
     }
@@ -1135,6 +1137,13 @@ static void on_button_press(const xcb_button_press_event_t *ev)
         c = client_find_frame(ev->event);
     if (c && c != wm.focus)
         wm_focus(c);
+    /* A click inside the map window jacks in to that node. */
+    if (c && ev->event == c->win && gridmap_is_window(c->win) &&
+        !(ev->state & wm.config->floating_modifier)) {
+        gridmap_window_click(c->win, ev->root_x, ev->root_y, ev->detail);
+        xcb_allow_events(wm.conn, XCB_ALLOW_ASYNC_POINTER, ev->time);
+        return;
+    }
     if (floating_button_press(ev, c)) {
         /* Our drag owns the pointer now; the click isn't the app's. */
         xcb_allow_events(wm.conn, XCB_ALLOW_ASYNC_POINTER, ev->time);
@@ -1147,10 +1156,10 @@ static void on_button_press(const xcb_button_press_event_t *ev)
 static void on_key(const xcb_key_press_event_t *ev, bool release)
 {
     wm.last_time = ev->time;
-    /* The open console has the keyboard to itself. */
-    if (deck_is_open()) {
-        if (!release)
-            deck_key(ev);
+    /* An open console or map has the keyboard to itself. */
+    if (deck_is_open() || gridmap_is_open()) {
+        if (!release && !deck_key(ev))
+            gridmap_key(ev);
         return;
     }
     const char *cmd = keys_match(wm.config, ev->detail, ev->state, release);
@@ -1501,6 +1510,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
 
 void wm_fini(void)
 {
+    gridmap_fini();
     deck_fini();
     comp_fini();
     if (wm.conn && !xcb_connection_has_error(wm.conn)) {

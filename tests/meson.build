@@ -14,6 +14,7 @@ unit_tests = {
   'fx' : files('unit/test_fx.c'),
   'console' : files('unit/test_console.c'),
   'desktop' : files('unit/test_desktop.c'),
+  'map' : files('unit/test_map.c'),
 }
 
 lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'
@@ -59,6 +60,7 @@ if get_option('integration_tests') and xvfb.found()
     'bar',
     'effects',
     'console',
+    'map',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,
