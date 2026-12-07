@@ -16,15 +16,19 @@ struct wm wm;
 
 extern const char deckwm_default_config[];
 
-/* ICCCM WM_STATE values. */
-enum { WM_STATE_WITHDRAWN = 0, WM_STATE_NORMAL = 1, WM_STATE_ICONIC = 3 };
+enum { WM_STATE_ICONIC = 3 };
+
+/* _NET_WM_STATE actions. */
+enum { NET_WM_STATE_REMOVE = 0, NET_WM_STATE_ADD = 1, NET_WM_STATE_TOGGLE = 2 };
 
 static const char *const request_names[] = {
     [1] = "CreateWindow", [2] = "ChangeWindowAttributes",
-    [3] = "GetWindowAttributes", [7] = "ReparentWindow", [8] = "MapWindow",
-    [10] = "UnmapWindow", [12] = "ConfigureWindow", [14] = "GetGeometry",
-    [15] = "QueryTree", [18] = "ChangeProperty", [20] = "GetProperty",
-    [25] = "SendEvent", [33] = "GrabKey", [42] = "SetInputFocus",
+    [3] = "GetWindowAttributes", [4] = "DestroyWindow", [7] = "ReparentWindow",
+    [8] = "MapWindow", [10] = "UnmapWindow", [12] = "ConfigureWindow",
+    [14] = "GetGeometry", [15] = "QueryTree", [18] = "ChangeProperty",
+    [19] = "DeleteProperty", [20] = "GetProperty", [25] = "SendEvent",
+    [28] = "GrabButton", [29] = "UngrabButton", [33] = "GrabKey",
+    [42] = "SetInputFocus", [61] = "ClearArea", [113] = "KillClient",
 };
 
 static void log_x_error(const xcb_generic_error_t *e)
@@ -40,176 +44,174 @@ static void log_x_error(const xcb_generic_error_t *e)
             e->resource_id);
 }
 
-struct client *wm_find_client(xcb_window_t win)
+/* ---------- nodes ---------- */
+
+static struct node *node_new(int gx, int gy)
 {
-    struct client *c;
-    list_for_each(c, &wm.clients, link)
-        if (c->win == win)
-            return c;
-    return NULL;
+    struct node *n = calloc(1, sizeof *n);
+    if (!n)
+        abort();
+    n->gx = gx;
+    n->gy = gy;
+    n->ws = con_new_workspace();
+    list_init(&n->floating);
+    list_append(&wm.nodes, &n->link);
+    return n;
 }
 
-/* ---------- client properties ---------- */
-
-static void set_wm_state(xcb_window_t win, uint32_t state)
+struct node *client_node(const struct client *c)
 {
-    uint32_t data[2] = { state, XCB_NONE };
-    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, win, atoms.WM_STATE,
-                        atoms.WM_STATE, 32, 2, data);
+    return c->node;
 }
 
-static char *get_string_prop(xcb_window_t win, xcb_atom_t prop, xcb_atom_t type)
+bool wm_same_node(const struct client *a, const struct client *b)
 {
-    xcb_get_property_reply_t *r = xcb_get_property_reply(
-        wm.conn, xcb_get_property(wm.conn, 0, win, prop, type, 0, 1024), NULL);
-    if (!r)
-        return NULL;
-    char *s = NULL;
-    int len = xcb_get_property_value_length(r);
-    if (r->type != XCB_NONE && len > 0)
-        s = strndup(xcb_get_property_value(r), (size_t)len);
-    free(r);
-    return s;
+    return a->node && a->node == b->node;
 }
 
-static void update_title(struct client *c)
+void wm_tile_attach(struct client *c)
 {
-    char *t = get_string_prop(c->win, atoms._NET_WM_NAME, atoms.UTF8_STRING);
-    if (!t)
-        t = get_string_prop(c->win, XCB_ATOM_WM_NAME, XCB_GET_PROPERTY_TYPE_ANY);
-    free(c->title);
-    c->title = t ? t : strdup("");
+    struct client *t = c->transient_for ? client_find(c->transient_for) : NULL;
+    c->node = (t && t->node) ? t->node : wm.cur;
+    tree_insert_window(c->node->ws, c->con);
 }
 
-static void update_class(struct client *c)
+void wm_float_attach(struct client *c)
 {
-    xcb_icccm_get_wm_class_reply_t r;
-    free(c->instance);
-    free(c->class);
-    if (xcb_icccm_get_wm_class_reply(wm.conn, xcb_icccm_get_wm_class(wm.conn, c->win),
-                                     &r, NULL)) {
-        c->instance = strdup(r.instance_name ? r.instance_name : "");
-        c->class = strdup(r.class_name ? r.class_name : "");
-        xcb_icccm_get_wm_class_reply_wipe(&r);
-    } else {
-        c->instance = strdup("");
-        c->class = strdup("");
-    }
+    struct client *t = c->transient_for ? client_find(c->transient_for) : NULL;
+    if (!c->node)
+        c->node = (t && t->node) ? t->node : wm.cur;
+    list_remove(&c->float_link);
+    list_append(&c->node->floating, &c->float_link);
 }
 
-static void update_protocols(struct client *c)
+void wm_float_detach(struct client *c)
 {
-    xcb_icccm_get_wm_protocols_reply_t r;
-    c->can_delete = c->can_take_focus = false;
-    if (!xcb_icccm_get_wm_protocols_reply(
-            wm.conn, xcb_icccm_get_wm_protocols(wm.conn, c->win, atoms.WM_PROTOCOLS),
-            &r, NULL))
-        return;
-    for (uint32_t i = 0; i < r.atoms_len; i++) {
-        if (r.atoms[i] == atoms.WM_DELETE_WINDOW)
-            c->can_delete = true;
-        else if (r.atoms[i] == atoms.WM_TAKE_FOCUS)
-            c->can_take_focus = true;
-    }
-    xcb_icccm_get_wm_protocols_reply_wipe(&r);
+    list_remove(&c->float_link);
 }
 
-static void update_client_list(void)
+/* ---------- floating placement ---------- */
+
+static struct rect clamp_to(struct rect r, struct rect area)
 {
-    size_t n = list_length(&wm.clients), i = 0;
-    xcb_window_t *wins = calloc(n ? n : 1, sizeof *wins);
-    if (!wins)
-        return;
-    struct client *c;
-    list_for_each(c, &wm.clients, link)
-        wins[i++] = c->win;
-    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
-                        atoms._NET_CLIENT_LIST, XCB_ATOM_WINDOW, 32,
-                        (uint32_t)n, wins);
-    free(wins);
+    if (r.w > area.w) r.w = area.w;
+    if (r.h > area.h) r.h = area.h;
+    if (r.x + r.w > area.x + area.w) r.x = area.x + area.w - r.w;
+    if (r.y + r.h > area.y + area.h) r.y = area.y + area.h - r.h;
+    if (r.x < area.x) r.x = area.x;
+    if (r.y < area.y) r.y = area.y;
+    return r;
 }
 
-static void send_protocol(xcb_window_t win, xcb_atom_t proto)
+static struct rect centered(int w, int h, struct rect over)
 {
-    xcb_client_message_event_t ev = {
-        .response_type = XCB_CLIENT_MESSAGE,
-        .format = 32,
-        .window = win,
-        .type = atoms.WM_PROTOCOLS,
-        .data.data32 = { proto, wm.last_time },
-    };
-    xcb_send_event(wm.conn, 0, win, XCB_EVENT_MASK_NO_EVENT, (const char *)&ev);
+    return (struct rect){ over.x + (over.w - w) / 2, over.y + (over.h - h) / 2, w, h };
 }
 
-static void send_configure_notify(const struct client *c)
+void wm_place_floating_initial(struct client *c, int x, int y, int w, int h)
 {
-    xcb_configure_notify_event_t ev = {
-        .response_type = XCB_CONFIGURE_NOTIFY,
-        .event = c->win,
-        .window = c->win,
-        .x = (int16_t)c->x,
-        .y = (int16_t)c->y,
-        .width = (uint16_t)c->w,
-        .height = (uint16_t)c->h,
-    };
-    xcb_send_event(wm.conn, 0, c->win, XCB_EVENT_MASK_STRUCTURE_NOTIFY,
-                   (const char *)&ev);
+    client_apply_size_hints(c, &w, &h);
+    struct rect f = client_outer_rect(c, x, y, w, h);
+    struct client *t = c->transient_for ? client_find(c->transient_for) : NULL;
+    if (t && t->visible)
+        f = centered(f.w, f.h, t->frame_rect);
+    else if (!c->hints.user_pos || (x == 0 && y == 0))
+        f = centered(f.w, f.h, wm.workarea);
+    c->float_rect = clamp_to(f, wm.workarea);
 }
 
-static void client_place(struct client *c, int x, int y, int w, int h)
+void wm_place_floating(struct client *c)
 {
-    w = w > 0 ? w : 1;
-    h = h > 0 ? h : 1;
-    if (c->x == x && c->y == y && c->w == w && c->h == h)
-        return;
-    c->x = x;
-    c->y = y;
-    c->w = w;
-    c->h = h;
-    uint32_t v[] = { (uint32_t)c->x, (uint32_t)c->y, (uint32_t)c->w,
-                     (uint32_t)c->h, 0 };
-    xcb_configure_window(wm.conn, c->win,
-                         XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
-                         XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT |
-                         XCB_CONFIG_WINDOW_BORDER_WIDTH, v);
+    int w = c->w > 1 ? c->w : wm.workarea.w / 2;
+    int h = c->h > 1 ? c->h : wm.workarea.h / 2;
+    struct rect f = client_outer_rect(c, 0, 0, w, h);
+    c->float_rect = clamp_to(centered(f.w, f.h, wm.workarea), wm.workarea);
 }
 
-static void client_show(struct client *c, bool show)
-{
-    if (show == c->mapped)
-        return;
-    c->mapped = show;
-    if (show) {
-        xcb_map_window(wm.conn, c->win);
-    } else {
-        c->ignore_unmaps++;
-        xcb_unmap_window(wm.conn, c->win);
-    }
-}
+/* ---------- layout ---------- */
 
-static void apply_rec(struct con *con)
+static void apply_tiled(struct con *con)
 {
     if (con->type == CON_WINDOW) {
         struct client *c = con->client;
         if (con->visible)
-            client_place(c, con->rect.x, con->rect.y, con->rect.w, con->rect.h);
+            client_place(c, con->rect);
         client_show(c, con->visible);
-        if (con->visible && con->fullscreen) {
-            uint32_t above = XCB_STACK_MODE_ABOVE;
-            xcb_configure_window(wm.conn, c->win, XCB_CONFIG_WINDOW_STACK_MODE, &above);
-        }
         return;
     }
     struct con *ch;
     list_for_each(ch, &con->children, link)
-        apply_rec(ch);
+        apply_tiled(ch);
+}
+
+/* Stacking, bottom to top: desktops, tiled, floating, docks, fullscreen. */
+static void restack(void)
+{
+    struct client *c;
+    xcb_window_t *order = calloc(list_length(&wm.clients) + 1, sizeof *order);
+    if (!order)
+        return;
+    size_t n = 0;
+    for (int pass = 0; pass < 5; pass++) {
+        list_for_each(c, &wm.clients, link) {
+            int layer;
+            if (c->type == WTYPE_DESKTOP) layer = 0;
+            else if (c->fullscreen && c->visible) layer = 4;
+            else if (c->type == WTYPE_DOCK) layer = 3;
+            else if (c->floating) continue; /* added below in float order */
+            else layer = 1;
+            if (layer == pass)
+                order[n++] = c->frame ? c->frame : c->win;
+        }
+        if (pass == 2 && wm.cur) {
+            list_for_each(c, &wm.cur->floating, float_link)
+                if (!c->fullscreen)
+                    order[n++] = c->frame;
+        }
+    }
+    /* Stack each window directly above the previous one. */
+    for (size_t i = 1; i < n; i++) {
+        uint32_t v[] = { order[i - 1], XCB_STACK_MODE_ABOVE };
+        xcb_configure_window(wm.conn, order[i],
+                             XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, v);
+    }
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                        atoms._NET_CLIENT_LIST_STACKING, XCB_ATOM_WINDOW, 32,
+                        (uint32_t)n, order);
+    free(order);
 }
 
 void wm_arrange(void)
 {
-    struct rect full = { 0, 0, wm.screen->width_in_pixels, wm.screen->height_in_pixels };
-    tree_layout(wm.ws, full, full, &wm.lp);
-    apply_rec(wm.ws);
+    struct node *n;
+    list_for_each(n, &wm.nodes, link) {
+        bool shown = n == wm.cur;
+        if (shown) {
+            tree_layout(n->ws, wm.workarea, wm.screen_rect, &wm.lp);
+            apply_tiled(n->ws);
+        } else {
+            tree_layout(n->ws, wm.workarea, wm.screen_rect, &wm.lp);
+            /* Hidden node: nothing of it is visible. */
+            struct client *c;
+            list_for_each(c, &wm.clients, link)
+                if (c->node == n && c->con)
+                    client_show(c, false);
+        }
+        struct client *c;
+        list_for_each(c, &n->floating, float_link) {
+            if (shown) {
+                client_place(c, c->fullscreen ? wm.screen_rect : c->float_rect);
+                client_show(c, true);
+            } else {
+                client_show(c, false);
+            }
+        }
+    }
+    restack();
+    /* Mark the end of this layout pass in the request stream. */
+    xcb_get_input_focus_cookie_t ck = xcb_get_input_focus(wm.conn);
+    xcb_discard_reply(wm.conn, ck.sequence);
+    wm.enter_ignore_seq = ck.sequence;
 }
 
 struct con *wm_selected_con(void)
@@ -219,171 +221,167 @@ struct con *wm_selected_con(void)
     return wm.focus ? wm.focus->con : NULL;
 }
 
-/* ---------- focus and closing ---------- */
+/* ---------- focus ---------- */
+
+void wm_frame_damaged(struct client *c)
+{
+    if (!c->frame)
+        return;
+    uint32_t px = c->urgent ? wm.colors.urgent
+                : c == wm.focus ? wm.colors.focused : wm.colors.unfocused;
+    xcb_change_window_attributes(wm.conn, c->frame, XCB_CW_BACK_PIXEL, &px);
+    xcb_clear_area(wm.conn, 0, c->frame, 0, 0, 0, 0);
+}
+
+static void set_active_window(xcb_window_t w)
+{
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                        atoms._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, 32, 1, &w);
+}
 
 void wm_focus(struct client *c)
 {
+    struct client *old = wm.focus;
     wm.focus = c;
     wm.focus_con = NULL;
     if (c && c->con)
         tree_focus(c->con);
-    if (!c) {
-        xcb_set_input_focus(wm.conn, XCB_INPUT_FOCUS_POINTER_ROOT, wm.check_win,
-                            XCB_CURRENT_TIME);
-        xcb_window_t none = XCB_NONE;
-        xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
-                            atoms._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, 32, 1, &none);
-        return;
+    if (c && c->floating) {
+        /* Raise within the floating layer. */
+        list_remove(&c->float_link);
+        list_append(&c->node->floating, &c->float_link);
     }
     /* Focus decides which tab of a tabbed/stacked container is shown, so
      * lay out first: the window must be mapped before it can take focus. */
     wm_arrange();
-    xcb_set_input_focus(wm.conn, XCB_INPUT_FOCUS_POINTER_ROOT, c->win, XCB_CURRENT_TIME);
-    if (c->can_take_focus)
-        send_protocol(c->win, atoms.WM_TAKE_FOCUS);
-    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
-                        atoms._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, 32, 1, &c->win);
-}
-
-static void set_net_wm_state(struct client *c)
-{
-    xcb_atom_t st[4];
-    uint32_t n = 0;
-    if (c->con && c->con->fullscreen)
-        st[n++] = atoms._NET_WM_STATE_FULLSCREEN;
-    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, c->win, atoms._NET_WM_STATE,
-                        XCB_ATOM_ATOM, 32, n, st);
-}
-
-static void clear_fullscreen_rec(struct con *con, struct con *except)
-{
-    if (con->type == CON_WINDOW) {
-        if (con != except && con->fullscreen) {
-            con->fullscreen = false;
-            set_net_wm_state(con->client);
-        }
-        return;
+    if (old && old != c) {
+        wm_frame_damaged(old);
+        client_update_net_wm_state(old);
     }
-    struct con *ch;
-    list_for_each(ch, &con->children, link)
-        clear_fullscreen_rec(ch, except);
-}
-
-void wm_set_fullscreen(struct client *c, bool on)
-{
-    if (!c->con || c->con->fullscreen == on)
-        return;
-    if (on)
-        clear_fullscreen_rec(con_workspace(c->con), c->con);
-    c->con->fullscreen = on;
-    set_net_wm_state(c);
-    wm_arrange();
-}
-
-void wm_close_client(struct client *c, bool force)
-{
-    if (c->can_delete && !force) {
-        log_debug("asking 0x%08x to close", c->win);
-        send_protocol(c->win, atoms.WM_DELETE_WINDOW);
-    } else {
-        log_debug("killing client of 0x%08x", c->win);
-        xcb_kill_client(wm.conn, c->win);
-    }
-}
-
-/* ---------- manage / unmanage ---------- */
-
-static void manage(xcb_window_t win)
-{
-    if (wm_find_client(win) || win == wm.check_win)
-        return;
-    xcb_get_window_attributes_reply_t *attr = xcb_get_window_attributes_reply(
-        wm.conn, xcb_get_window_attributes(wm.conn, win), NULL);
-    if (!attr)
-        return; /* already gone */
-    bool skip = attr->override_redirect;
-    free(attr);
-    if (skip)
-        return;
-
-    struct client *c = calloc(1, sizeof *c);
     if (!c) {
-        log_error("out of memory managing window 0x%x", win);
+        xcb_set_input_focus(wm.conn, XCB_INPUT_FOCUS_POINTER_ROOT, wm.check_win,
+                            XCB_CURRENT_TIME);
+        set_active_window(XCB_NONE);
         return;
     }
-    c->win = win;
-    list_append(&wm.clients, &c->link);
-
-    uint32_t mask = XCB_EVENT_MASK_STRUCTURE_NOTIFY |
-                    XCB_EVENT_MASK_PROPERTY_CHANGE |
-                    XCB_EVENT_MASK_ENTER_WINDOW;
-    xcb_change_window_attributes(wm.conn, win, XCB_CW_EVENT_MASK, &mask);
-    update_class(c);
-    update_title(c);
-    update_protocols(c);
-
-    /* Unknown geometry until the first layout pass. */
-    c->x = c->y = -1;
-    c->w = c->h = 0;
-    c->con = con_new_window(c);
-    tree_insert_window(wm.ws, c->con);
-    set_wm_state(win, WM_STATE_NORMAL);
-    wm_arrange();
-    wm_focus(c);
-    update_client_list();
-    log_debug("managed 0x%08x class=%s", win, c->class);
+    if (c->urgent)
+        client_set_urgent(c, false);
+    /* ICCCM 4.1.7 input models: only set focus if the client takes input;
+     * WM_TAKE_FOCUS clients are told so they can pick their own window. */
+    if (c->input_hint || !c->can_take_focus)
+        xcb_set_input_focus(wm.conn, XCB_INPUT_FOCUS_POINTER_ROOT, c->win, wm.last_time);
+    if (c->can_take_focus)
+        client_send_protocol(c, atoms.WM_TAKE_FOCUS);
+    set_active_window(c->win);
+    wm_frame_damaged(c);
+    client_update_net_wm_state(c);
 }
 
-static void client_free(struct client *c)
+void wm_show_node(struct node *n)
 {
-    free(c->con);
-    free(c->instance);
-    free(c->class);
-    free(c->title);
-    free(c);
+    if (n == wm.cur)
+        return;
+    wm.cur = n;
+    wm_arrange();
+    wm_focus(wm_next_focus_candidate());
 }
 
-static void unmanage(struct client *c, bool destroyed)
+struct client *wm_next_focus_candidate(void)
 {
-    log_debug("unmanaged 0x%08x%s", c->win, destroyed ? " (destroyed)" : "");
-    if (!destroyed)
-        set_wm_state(c->win, WM_STATE_WITHDRAWN);
-    list_remove(&c->link);
-    struct con *next = tree_remove_window(c->con);
-    bool had_focus = wm.focus == c;
-    /* Cleanup may have freed the selected container. */
-    wm.focus_con = NULL;
-    client_free(c);
-    if (had_focus)
-        wm_focus(next ? next->client : NULL);
+    if (!wm.cur)
+        return NULL;
+    struct con *leaf = con_focused_leaf(wm.cur->ws);
+    if (!list_empty(&wm.cur->floating))
+        return container_of(wm.cur->floating.prev, struct client, float_link);
+    return leaf ? leaf->client : NULL;
+}
+
+void wm_client_forget(struct client *c)
+{
+    if (wm.focus == c)
+        wm.focus = NULL;
+}
+
+bool wm_is_own_window(xcb_window_t win)
+{
+    return win == wm.check_win || win == wm.root;
+}
+
+/* ---------- EWMH root properties ---------- */
+
+void wm_client_list_changed(void)
+{
+    size_t n = list_length(&wm.clients), i = 0;
+    xcb_window_t *wins = calloc(n ? n : 1, sizeof *wins);
+    if (!wins)
+        return;
+    struct client *c;
+    list_for_each(c, &wm.clients, link)
+        wins[i++] = c->win;
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                        atoms._NET_CLIENT_LIST, XCB_ATOM_WINDOW, 32, (uint32_t)n, wins);
+    free(wins);
+}
+
+void wm_update_struts(void)
+{
+    int left = 0, right = 0, top = 0, bottom = 0;
+    struct client *c;
+    list_for_each(c, &wm.clients, link) {
+        if (c->type != WTYPE_DOCK)
+            continue;
+        xcb_get_property_reply_t *r = xcb_get_property_reply(wm.conn,
+            xcb_get_property(wm.conn, 0, c->win, atoms._NET_WM_STRUT_PARTIAL,
+                             XCB_ATOM_CARDINAL, 0, 12), NULL);
+        if (!r || xcb_get_property_value_length(r) < 16) {
+            free(r);
+            r = xcb_get_property_reply(wm.conn,
+                xcb_get_property(wm.conn, 0, c->win, atoms._NET_WM_STRUT,
+                                 XCB_ATOM_CARDINAL, 0, 4), NULL);
+        }
+        if (r && xcb_get_property_value_length(r) >= 16) {
+            uint32_t *s = xcb_get_property_value(r);
+            if ((int)s[0] > left) left = (int)s[0];
+            if ((int)s[1] > right) right = (int)s[1];
+            if ((int)s[2] > top) top = (int)s[2];
+            if ((int)s[3] > bottom) bottom = (int)s[3];
+        }
+        free(r);
+    }
+    struct rect s = wm.screen_rect;
+    wm.workarea = (struct rect){ s.x + left, s.y + top, s.w - left - right, s.h - top - bottom };
+    if (wm.workarea.w < 100 || wm.workarea.h < 100)
+        wm.workarea = s; /* ignore absurd struts */
+    uint32_t wa[4] = { (uint32_t)wm.workarea.x, (uint32_t)wm.workarea.y,
+                       (uint32_t)wm.workarea.w, (uint32_t)wm.workarea.h };
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root, atoms._NET_WORKAREA,
+                        XCB_ATOM_CARDINAL, 32, 4, wa);
     wm_arrange();
-    update_client_list();
 }
 
 /* ---------- event handlers ---------- */
 
 static void on_map_request(const xcb_map_request_event_t *ev)
 {
-    manage(ev->window);
-}
-
-static void on_configure_request(const xcb_configure_request_event_t *ev)
-{
-    struct client *c = wm_find_client(ev->window);
+    struct client *c = client_find(ev->window);
     if (c) {
-        /* Managed windows get the geometry we choose. Tell the client
-         * where it really is, as ICCCM 4.1.5 requires. */
-        send_configure_notify(c);
+        /* A known window asked to be mapped again (e.g. un-minimize). */
+        if (c->node && c->node != wm.cur)
+            client_set_urgent(c, true);
         return;
     }
-    /* Unmanaged window: grant the request as asked. */
+    client_manage(ev->window, false);
+}
+
+static void configure_unmanaged(const xcb_configure_request_event_t *ev)
+{
     uint32_t v[7];
     uint16_t mask = 0;
     int i = 0;
-#define TAKE(flag, field)                     \
-    if (ev->value_mask & (flag)) {            \
-        mask |= (flag);                       \
-        v[i++] = (uint32_t)(int32_t)ev->field; \
+#define TAKE(flag, field)                       \
+    if (ev->value_mask & (flag)) {              \
+        mask |= (flag);                         \
+        v[i++] = (uint32_t)(int32_t)ev->field;  \
     }
     TAKE(XCB_CONFIG_WINDOW_X, x)
     TAKE(XCB_CONFIG_WINDOW_Y, y)
@@ -396,43 +394,147 @@ static void on_configure_request(const xcb_configure_request_event_t *ev)
     xcb_configure_window(wm.conn, ev->window, mask, v);
 }
 
-static void on_unmap_notify(const xcb_unmap_notify_event_t *ev)
+static void on_configure_request(const xcb_configure_request_event_t *ev)
 {
-    /* Each unmap arrives twice: once through the window's own
-     * StructureNotify and once through the root's SubstructureNotify. A
-     * client withdrawing itself (ICCCM 4.1.4) also sends a synthetic one
-     * to the root. Count only the root's copy. */
-    if (ev->event != wm.root)
-        return;
-    struct client *c = wm_find_client(ev->window);
-    if (!c)
-        return;
-    if (c->ignore_unmaps > 0) {
-        c->ignore_unmaps--;
+    struct client *c = client_find(ev->window);
+    if (!c) {
+        configure_unmanaged(ev);
         return;
     }
-    unmanage(c, false);
+    if (c->type == WTYPE_DOCK || c->type == WTYPE_DESKTOP) {
+        configure_unmanaged(ev);
+        c->frame_rect = (struct rect){ ev->x, ev->y, ev->width, ev->height };
+        wm_update_struts();
+        return;
+    }
+    if (c->floating && !c->fullscreen) {
+        /* Floating windows may move and resize themselves. */
+        int x = c->x, y = c->y, w = c->w, h = c->h;
+        if (ev->value_mask & XCB_CONFIG_WINDOW_X) x = ev->x;
+        if (ev->value_mask & XCB_CONFIG_WINDOW_Y) y = ev->y;
+        if (ev->value_mask & XCB_CONFIG_WINDOW_WIDTH) w = ev->width;
+        if (ev->value_mask & XCB_CONFIG_WINDOW_HEIGHT) h = ev->height;
+        client_apply_size_hints(c, &w, &h);
+        c->float_rect = client_outer_rect(c, x, y, w, h);
+        if (c->node == wm.cur)
+            client_place(c, c->float_rect);
+        else
+            wm_send_configure_notify(c);
+        return;
+    }
+    /* Tiled: the layout decides. Tell the client where it really is, as
+     * ICCCM 4.1.5 requires. */
+    wm_send_configure_notify(c);
+}
+
+static void on_unmap_notify(const xcb_unmap_notify_event_t *ev)
+{
+    struct client *c = client_find(ev->window);
+    if (!c)
+        return;
+    /* Count the event from the window's parent (its frame, or the root
+     * for unframed docks), plus the synthetic one a client sends to the
+     * root when it withdraws itself (ICCCM 4.1.4). Unmaps caused by
+     * reparenting arrive from the root and are skipped. */
+    bool synthetic = ev->response_type & 0x80;
+    xcb_window_t parent = c->frame ? c->frame : wm.root;
+    if (ev->event != parent && !(synthetic && ev->event == wm.root))
+        return;
+    client_unmanage(c, false);
 }
 
 static void on_destroy_notify(const xcb_destroy_notify_event_t *ev)
 {
-    struct client *c = wm_find_client(ev->window);
+    struct client *c = client_find(ev->window);
     if (c)
-        unmanage(c, true);
+        client_unmanage(c, true);
 }
 
 static void on_property_notify(const xcb_property_notify_event_t *ev)
 {
     wm.last_time = ev->time;
-    struct client *c = wm_find_client(ev->window);
+    struct client *c = client_find(ev->window);
+    if (c)
+        client_property_changed(c, ev->atom);
+}
+
+static void handle_net_wm_state(struct client *c, uint32_t action, xcb_atom_t prop)
+{
+    if (prop == atoms._NET_WM_STATE_FULLSCREEN) {
+        bool on = action == NET_WM_STATE_ADD ||
+                  (action == NET_WM_STATE_TOGGLE && !c->fullscreen);
+        client_set_fullscreen(c, on);
+    } else if (prop == atoms._NET_WM_STATE_DEMANDS_ATTENTION) {
+        bool on = action == NET_WM_STATE_ADD ||
+                  (action == NET_WM_STATE_TOGGLE && !c->urgent);
+        if (c != wm.focus || !on)
+            client_set_urgent(c, on);
+    } else if (prop == atoms._NET_WM_STATE_STICKY) {
+        c->sticky = action == NET_WM_STATE_ADD ||
+                    (action == NET_WM_STATE_TOGGLE && !c->sticky);
+        client_update_net_wm_state(c);
+    }
+}
+
+static void on_client_message(const xcb_client_message_event_t *ev)
+{
+    log_debug("client message type %u for 0x%08x", ev->type, ev->window);
+    if (ev->type == atoms._NET_REQUEST_FRAME_EXTENTS) {
+        wm_set_frame_extents_for(ev->window);
+        return;
+    }
+    struct client *c = client_find(ev->window);
     if (!c)
         return;
-    if (ev->atom == atoms._NET_WM_NAME || ev->atom == XCB_ATOM_WM_NAME)
-        update_title(c);
-    else if (ev->atom == XCB_ATOM_WM_CLASS)
-        update_class(c);
-    else if (ev->atom == atoms.WM_PROTOCOLS)
-        update_protocols(c);
+    const uint32_t *d = ev->data.data32;
+    if (ev->type == atoms._NET_WM_STATE) {
+        handle_net_wm_state(c, d[0], d[1]);
+        if (d[2])
+            handle_net_wm_state(c, d[0], d[2]);
+    } else if (ev->type == atoms._NET_ACTIVE_WINDOW) {
+        /* Pagers (source 2) always get their way. Apps get focus only if
+         * the window is already on screen; otherwise it turns urgent so
+         * the grid map and bar can point to it. */
+        if (d[0] == 2 || (c->node == wm.cur && c->visible)) {
+            if (d[0] == 2 && c->node && c->node != wm.cur)
+                wm_show_node(c->node);
+            wm_focus(c);
+        } else if (c != wm.focus) {
+            client_set_urgent(c, true);
+        }
+    } else if (ev->type == atoms._NET_CLOSE_WINDOW) {
+        client_close(c, false);
+    }
+}
+
+static void on_enter_notify(const xcb_enter_notify_event_t *ev)
+{
+    wm.last_time = ev->time;
+    if (!wm.focus_follows_mouse || ev->mode != XCB_NOTIFY_MODE_NORMAL ||
+        ev->detail == XCB_NOTIFY_DETAIL_INFERIOR)
+        return;
+    /* Events carry the low 16 bits of the last request the server had
+     * processed. Anything before the end of our last layout pass comes
+     * from windows moving under a still pointer. */
+    if ((int16_t)(ev->sequence - (uint16_t)wm.enter_ignore_seq) < 0)
+        return;
+    struct client *c = client_find(ev->event);
+    if (!c)
+        c = client_find_frame(ev->event);
+    if (c && c != wm.focus && c->node == wm.cur && c->visible)
+        wm_focus(c);
+}
+
+static void on_button_press(const xcb_button_press_event_t *ev)
+{
+    wm.last_time = ev->time;
+    struct client *c = client_find(ev->event);
+    if (!c)
+        c = client_find_frame(ev->event);
+    if (c && c != wm.focus)
+        wm_focus(c);
+    /* Hand the click on to the application. */
+    xcb_allow_events(wm.conn, XCB_ALLOW_REPLAY_POINTER, ev->time);
 }
 
 static void on_key(const xcb_key_press_event_t *ev, bool release)
@@ -458,32 +560,18 @@ static void handle_event(xcb_generic_event_t *ev)
         return;
     }
     switch (type) {
-    case 0:
-        log_x_error((xcb_generic_error_t *)ev);
-        break;
-    case XCB_KEY_PRESS:
-        on_key((xcb_key_press_event_t *)ev, false);
-        break;
-    case XCB_KEY_RELEASE:
-        on_key((xcb_key_press_event_t *)ev, true);
-        break;
-    case XCB_MAP_REQUEST:
-        on_map_request((xcb_map_request_event_t *)ev);
-        break;
-    case XCB_CONFIGURE_REQUEST:
-        on_configure_request((xcb_configure_request_event_t *)ev);
-        break;
-    case XCB_UNMAP_NOTIFY:
-        on_unmap_notify((xcb_unmap_notify_event_t *)ev);
-        break;
-    case XCB_DESTROY_NOTIFY:
-        on_destroy_notify((xcb_destroy_notify_event_t *)ev);
-        break;
-    case XCB_PROPERTY_NOTIFY:
-        on_property_notify((xcb_property_notify_event_t *)ev);
-        break;
-    default:
-        break;
+    case 0: log_x_error((xcb_generic_error_t *)ev); break;
+    case XCB_KEY_PRESS: on_key((void *)ev, false); break;
+    case XCB_KEY_RELEASE: on_key((void *)ev, true); break;
+    case XCB_BUTTON_PRESS: on_button_press((void *)ev); break;
+    case XCB_ENTER_NOTIFY: on_enter_notify((void *)ev); break;
+    case XCB_MAP_REQUEST: on_map_request((void *)ev); break;
+    case XCB_CONFIGURE_REQUEST: on_configure_request((void *)ev); break;
+    case XCB_UNMAP_NOTIFY: on_unmap_notify((void *)ev); break;
+    case XCB_DESTROY_NOTIFY: on_destroy_notify((void *)ev); break;
+    case XCB_PROPERTY_NOTIFY: on_property_notify((void *)ev); break;
+    case XCB_CLIENT_MESSAGE: on_client_message((void *)ev); break;
+    default: break;
     }
 }
 
@@ -546,6 +634,11 @@ struct config *wm_load_config(const char *path)
     return cfg;
 }
 
+static void apply_config(void)
+{
+    wm.focus_follows_mouse = wm.config->focus_follows_mouse;
+}
+
 static void run_execs(char **cmds, size_t n)
 {
     for (size_t i = 0; i < n; i++)
@@ -562,8 +655,16 @@ void wm_reload(void)
     keys_grab(cfg);
     config_free(wm.config);
     wm.config = cfg;
+    apply_config();
+    wm_arrange();
     run_execs(cfg->exec_always, cfg->nexec_always);
     log_info("config reloaded (%zu bindings, %zu errors)", cfg->nbindings, cfg->nerrors);
+}
+
+void wm_run_autostart(void)
+{
+    run_execs(wm.config->exec, wm.config->nexec);
+    run_execs(wm.config->exec_always, wm.config->nexec_always);
 }
 
 /* ---------- setup ---------- */
@@ -585,13 +686,14 @@ static int become_wm(void)
     return 0;
 }
 
-static void setup_ewmh_check(void)
+static void setup_ewmh(void)
 {
     static const char name[] = "deckwm";
     wm.check_win = xcb_generate_id(wm.conn);
+    uint32_t one = 1;
     xcb_create_window(wm.conn, XCB_COPY_FROM_PARENT, wm.check_win, wm.root,
                       -1, -1, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY,
-                      XCB_COPY_FROM_PARENT, 0, NULL);
+                      XCB_COPY_FROM_PARENT, XCB_CW_OVERRIDE_REDIRECT, &one);
     xcb_map_window(wm.conn, wm.check_win);
     xcb_window_t targets[2] = { wm.root, wm.check_win };
     for (int i = 0; i < 2; i++)
@@ -603,15 +705,26 @@ static void setup_ewmh_check(void)
                         sizeof name - 1, name);
 
     xcb_atom_t supported[] = {
-        atoms._NET_SUPPORTED, atoms._NET_SUPPORTING_WM_CHECK,
-        atoms._NET_WM_NAME, atoms._NET_CLIENT_LIST, atoms._NET_ACTIVE_WINDOW,
+        atoms._NET_SUPPORTED, atoms._NET_SUPPORTING_WM_CHECK, atoms._NET_WM_NAME,
+        atoms._NET_CLIENT_LIST, atoms._NET_CLIENT_LIST_STACKING,
+        atoms._NET_ACTIVE_WINDOW, atoms._NET_CLOSE_WINDOW, atoms._NET_WORKAREA,
+        atoms._NET_FRAME_EXTENTS, atoms._NET_REQUEST_FRAME_EXTENTS,
+        atoms._NET_WM_STATE, atoms._NET_WM_STATE_FULLSCREEN,
+        atoms._NET_WM_STATE_DEMANDS_ATTENTION, atoms._NET_WM_STATE_FOCUSED,
+        atoms._NET_WM_STATE_HIDDEN, atoms._NET_WM_STATE_STICKY,
+        atoms._NET_WM_WINDOW_TYPE, atoms._NET_WM_WINDOW_TYPE_NORMAL,
+        atoms._NET_WM_WINDOW_TYPE_DIALOG, atoms._NET_WM_WINDOW_TYPE_UTILITY,
+        atoms._NET_WM_WINDOW_TYPE_TOOLBAR, atoms._NET_WM_WINDOW_TYPE_SPLASH,
+        atoms._NET_WM_WINDOW_TYPE_MENU, atoms._NET_WM_WINDOW_TYPE_NOTIFICATION,
+        atoms._NET_WM_WINDOW_TYPE_DOCK, atoms._NET_WM_WINDOW_TYPE_DESKTOP,
+        atoms._NET_WM_STRUT, atoms._NET_WM_STRUT_PARTIAL, atoms._NET_WM_PID,
     };
     xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
                         atoms._NET_SUPPORTED, XCB_ATOM_ATOM, 32,
                         sizeof supported / sizeof *supported, supported);
 }
 
-/* Adopt windows that were mapped before we started. */
+/* Adopt windows that were mapped (or left Iconic) before we started. */
 static void adopt_existing(void)
 {
     xcb_query_tree_reply_t *tree = xcb_query_tree_reply(
@@ -621,7 +734,7 @@ static void adopt_existing(void)
     xcb_window_t *kids = xcb_query_tree_children(tree);
     int n = xcb_query_tree_children_length(tree);
     for (int i = 0; i < n; i++) {
-        if (kids[i] == wm.check_win)
+        if (wm_is_own_window(kids[i]))
             continue;
         xcb_get_window_attributes_reply_t *a = xcb_get_window_attributes_reply(
             wm.conn, xcb_get_window_attributes(wm.conn, kids[i]), NULL);
@@ -632,8 +745,6 @@ static void adopt_existing(void)
         free(a);
         if (redirect)
             continue;
-        /* Hidden windows a previous WM left in Iconic state still belong
-         * to the session. */
         bool iconic = false;
         if (!viewable) {
             xcb_get_property_reply_t *r = xcb_get_property_reply(wm.conn,
@@ -644,7 +755,7 @@ static void adopt_existing(void)
             free(r);
         }
         if (viewable || iconic)
-            manage(kids[i]);
+            client_manage(kids[i], true);
     }
     free(tree);
 }
@@ -652,6 +763,7 @@ static void adopt_existing(void)
 int wm_init(const char *display, const char *config_path)
 {
     list_init(&wm.clients);
+    list_init(&wm.nodes);
     wm.config_path = config_path;
     int screen_num;
     wm.conn = xcb_connect(display, &screen_num);
@@ -668,6 +780,9 @@ int wm_init(const char *display, const char *config_path)
         xcb_screen_next(&it);
     wm.screen = it.data;
     wm.root = wm.screen->root;
+    wm.screen_rect = (struct rect){ 0, 0, wm.screen->width_in_pixels,
+                                    wm.screen->height_in_pixels };
+    wm.workarea = wm.screen_rect;
 
     if (become_wm() < 0)
         return -1;
@@ -683,17 +798,22 @@ int wm_init(const char *display, const char *config_path)
         log_error("out of memory");
         return -1;
     }
-    wm.ws = con_new_workspace();
-    /* Placeholder until themes supply these. */
+    /* Placeholders until themes supply these (phosphor-green). */
     wm.lp = (struct layout_params){ .gap = 8, .tab_height = 22 };
+    wm.deco = (struct deco_metrics){ .border = 1, .header = 22, .footer = 0 };
+    wm.colors = (struct frame_colors){ 0x33ff66, 0x1c8a3a, 0xffffff };
+    wm.cur = node_new(0, 0);
+
     wm.config = wm_load_config(config_path);
     if (!wm.config)
         return -1;
+    apply_config();
 
     xcb_grab_server(wm.conn);
-    setup_ewmh_check();
+    setup_ewmh();
     adopt_existing();
     xcb_ungrab_server(wm.conn);
+    wm_update_struts();
     keys_grab(wm.config);
     xcb_flush(wm.conn);
 
@@ -706,22 +826,27 @@ int wm_init(const char *display, const char *config_path)
     return 0;
 }
 
-void wm_run_autostart(void)
-{
-    run_execs(wm.config->exec, wm.config->nexec);
-    run_execs(wm.config->exec_always, wm.config->nexec_always);
-}
-
 void wm_fini(void)
 {
     if (wm.conn && !xcb_connection_has_error(wm.conn)) {
+        /* Give every window back to the root, mapped, at its position. */
         struct client *c, *tmp;
         list_for_each_safe(c, tmp, &wm.clients, link) {
-            /* Leave every window mapped for whoever manages them next. */
+            if (c->frame) {
+                xcb_reparent_window(wm.conn, c->win, wm.root, (int16_t)c->x, (int16_t)c->y);
+                xcb_destroy_window(wm.conn, c->frame);
+            }
             xcb_map_window(wm.conn, c->win);
+            xcb_change_save_set(wm.conn, XCB_SET_MODE_DELETE, c->win);
             list_remove(&c->link);
-            tree_remove_window(c->con);
-            client_free(c);
+            if (c->con)
+                tree_remove_window(c->con);
+            free(c->con);
+            free(c->instance);
+            free(c->class);
+            free(c->title);
+            free(c->role);
+            free(c);
         }
         xcb_ungrab_key(wm.conn, XCB_GRAB_ANY, wm.root, XCB_MOD_MASK_ANY);
         if (wm.check_win) {
@@ -733,7 +858,12 @@ void wm_fini(void)
         xcb_flush(wm.conn);
     }
     keys_fini();
-    con_free_tree(wm.ws);
+    struct node *n, *tn;
+    list_for_each_safe(n, tn, &wm.nodes, link) {
+        con_free_tree(n->ws);
+        free(n->name);
+        free(n);
+    }
     config_free(wm.config);
     if (wm.conn)
         xcb_disconnect(wm.conn);

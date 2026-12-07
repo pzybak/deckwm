@@ -32,6 +32,7 @@ if get_option('integration_tests') and xvfb.found()
     'keys',
     'default_config',
     'tiling',
+    'compat',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,

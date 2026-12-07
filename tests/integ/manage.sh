@@ -11,7 +11,11 @@ spawn_client a --size 300x200
 wait_until win_mapped "$a_WIN" || fail "new window not mapped"
 wait_for_log "managed $a_WIN" || fail "new window not managed"
 # Tiled next to the adopted window, inside the 8px gap.
-expect_eq "$(win_geom "$a_WIN" | cut -d' ' -f2,4)" "8 1064" "managed window geometry"
+expect_eq "$(win_geom "$(frame_of "$a_WIN")" | cut -d' ' -f2,4)" "8 1064" "managed frame geometry"
+# The client sits inside the frame below the header (1px border, 22px header).
+expect_eq "$(win_geom "$a_WIN" | cut -d' ' -f2,4)" "30 1041" "client inside frame"
+xprop -id "$a_WIN" _NET_FRAME_EXTENTS | grep -q '= 1, 1, 22, 1' ||
+    fail "_NET_FRAME_EXTENTS: $(xprop -id "$a_WIN" _NET_FRAME_EXTENTS)"
 
 xprop -root _NET_CLIENT_LIST | grep -q "$(printf '%#x' "$a_WIN")" ||
     fail "_NET_CLIENT_LIST missing new window"

@@ -69,7 +69,7 @@ static bool c_kill(struct cmd_ctx *ctx, const struct words *w)
     struct client *c = wm.focus;
     if (!c)
         return cmd_fail(ctx, "no focused window");
-    wm_close_client(c, w->n > 1 && !strcmp(w->v[1], "client"));
+    client_close(c, w->n > 1 && !strcmp(w->v[1], "client"));
     return true;
 }
 
@@ -261,8 +261,8 @@ static bool c_fullscreen(struct cmd_ctx *ctx, const struct words *w)
         return true;
     if (!wm.focus)
         return cmd_fail(ctx, "no focused window");
-    bool on = !strcmp(arg, "toggle") ? !wm.focus->con->fullscreen : !strcmp(arg, "enable");
-    wm_set_fullscreen(wm.focus, on);
+    bool on = !strcmp(arg, "toggle") ? !wm.focus->fullscreen : !strcmp(arg, "enable");
+    client_set_fullscreen(wm.focus, on);
     return true;
 }
 

@@ -1,27 +1,33 @@
-/* Global window manager state and X event handling. */
+/* Global window manager state, X event dispatch, layout application. */
 #ifndef DECKWM_WM_H
 #define DECKWM_WM_H
 
+#include "client.h"
 #include "list.h"
 #include "loop.h"
 #include "tree.h"
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <xcb/xcb.h>
 
 struct config;
 
-struct client {
-    struct list link;           /* wm.clients */
-    struct con *con;            /* tiling leaf */
-    bool mapped;                /* we have mapped it (not hidden) */
-    xcb_window_t win;
-    int x, y, w, h;             /* last geometry we gave the window */
-    int ignore_unmaps;          /* UnmapNotify events caused by us */
-    char *instance, *class;     /* WM_CLASS */
-    char *title;                /* _NET_WM_NAME or WM_NAME */
-    bool can_delete;            /* supports WM_DELETE_WINDOW */
-    bool can_take_focus;        /* supports WM_TAKE_FOCUS */
+/* One cell of the matrix grid: its own tiling tree and floating windows. */
+struct node {
+    struct list link;           /* wm.nodes */
+    int gx, gy;                 /* grid coordinates, 0-based */
+    char *name;                 /* NULL = show coordinates */
+    struct con *ws;
+    struct list floating;       /* clients, bottom to top */
+    int slot;                   /* Super+N key, 1-9, or 0 */
+    bool pinned;                /* slot set by the user */
+    bool live;                  /* exists: has windows or is shown */
+    uint64_t born;              /* order it came into existence */
+};
+
+struct frame_colors {
+    uint32_t focused, unfocused, urgent;
 };
 
 struct wm {
@@ -30,13 +36,26 @@ struct wm {
     xcb_window_t root;
     xcb_window_t check_win;     /* _NET_SUPPORTING_WM_CHECK window */
     struct loop *loop;
-    struct list clients;
+
+    struct list clients;        /* every managed window */
     struct client *focus;
     /* A container selected with `focus parent`; NULL when a window is
      * the selection. Commands act on it instead of the focused window. */
     struct con *focus_con;
-    struct con *ws;             /* the current node's tiling tree */
+
+    struct list nodes;
+    struct node *cur;           /* node shown on the focused output */
+
+    struct rect screen_rect;
+    struct rect workarea;       /* screen minus dock struts */
     struct layout_params lp;
+    struct deco_metrics deco;
+    struct frame_colors colors;
+    bool focus_follows_mouse;
+    /* EnterNotify events older than this request were caused by our own
+     * layout changes, not by the pointer moving, and are ignored. */
+    unsigned int enter_ignore_seq;
+
     struct config *config;
     const char *config_path;    /* from -c, or NULL to search */
     xcb_timestamp_t last_time;  /* latest server time seen in an event */
@@ -50,28 +69,34 @@ int wm_init(const char *display, const char *config_path);
 void wm_fini(void);
 
 /* Load the config (path from -c, the user's file, or the built-in
- * default). Never returns NULL except on out-of-memory. Errors are logged
- * with file and line. */
+ * default). Never returns NULL except on out-of-memory. */
 struct config *wm_load_config(const char *path);
-
-/* Re-read the config, regrab keys and run exec_always. */
 void wm_reload(void);
-/* Run the config's exec and exec_always lines. Called once, after IPC is
- * up so started programs can reach deckwm. */
 void wm_run_autostart(void);
 
-struct client *wm_find_client(xcb_window_t win);
 void wm_focus(struct client *c);
-/* Lay out the tree and push geometry and visibility to X. */
 void wm_arrange(void);
-/* The con commands act on: wm.focus_con if set, else the focused window's
- * con, else NULL. */
 struct con *wm_selected_con(void);
-/* Ask a client to close (WM_DELETE_WINDOW) or, if force or unsupported,
- * kill its connection. */
-void wm_close_client(struct client *c, bool force);
-/* Make a window fullscreen on its output, or back to tiled. Only one
- * window per node is fullscreen at a time. */
-void wm_set_fullscreen(struct client *c, bool on);
+/* Make n the current node and focus its last focused window. */
+void wm_show_node(struct node *n);
+
+/* Hooks used by client.c. */
+bool wm_is_own_window(xcb_window_t win);
+bool wm_same_node(const struct client *a, const struct client *b);
+void wm_tile_attach(struct client *c);
+void wm_float_attach(struct client *c);
+void wm_float_detach(struct client *c);
+void wm_place_floating(struct client *c);
+void wm_place_floating_initial(struct client *c, int x, int y, int w, int h);
+void wm_update_struts(void);
+void wm_frame_damaged(struct client *c);
+void wm_client_list_changed(void);
+void wm_client_forget(struct client *c);
+struct client *wm_next_focus_candidate(void);
+void wm_set_frame_extents_for(xcb_window_t win);
+void wm_send_configure_notify(struct client *c);
+
+/* The node a client lives on. */
+struct node *client_node(const struct client *c);
 
 #endif

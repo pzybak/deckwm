@@ -371,6 +371,11 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             add_error(p, "grid.max needs one value like 8x6");
         else
             parse_grid_max(p, w.v[1]);
+    } else if (!strcmp(d, "focus_follows_mouse")) {
+        if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
+            add_error(p, "focus_follows_mouse takes yes or no");
+        else
+            c->focus_follows_mouse = !strcmp(w.v[1], "yes");
     } else if (!strcmp(d, "theme")) {
         if (w.n != 2) {
             add_error(p, "theme needs one name");
@@ -473,6 +478,7 @@ static struct config *config_new(void)
     c->grid_cols = 8;
     c->grid_rows = 6;
     c->theme = strdup("phosphor-green");
+    c->focus_follows_mouse = true;
     return c;
 }
 

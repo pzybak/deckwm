@@ -16,10 +16,12 @@ wait_until sh -c "[ \"\$($DECKWM_MSG -n clients get_tree)\" = 3 ]" || fail "3 cl
 expect_eq "$(q tree.layout)" splith "workspace layout"
 expect_eq "$(q tree.children.0.class),$(q tree.children.1.class),$(q tree.children.2.class)" \
     "A,B,C" "insertion order"
-# Gaps: 8px at the edges and between windows.
-expect_eq "$(win_geom "$a_WIN" | cut -d' ' -f1,2)" "8 8" "first window offset"
-gap=$(( $(x_of "$b_WIN") - $(x_of "$a_WIN") - $(win_geom "$a_WIN" | cut -d' ' -f3) ))
-expect_eq "$gap" 8 "gap between windows"
+# Gaps: 8px at the edges and between frames.
+fa=$(frame_of "$a_WIN")
+fb=$(frame_of "$b_WIN")
+expect_eq "$(win_geom "$fa" | cut -d' ' -f1,2)" "8 8" "first frame offset"
+gap=$(( $(x_of "$fb") - $(x_of "$fa") - $(win_geom "$fa" | cut -d' ' -f3) ))
+expect_eq "$gap" 8 "gap between frames"
 
 # Focus moves left; the newest window started focused.
 expect_eq "$(q tree.children.2.selected)" true "C focused at start"
@@ -47,15 +49,17 @@ cmd kill
 wait_until sh -c "[ \"\$($DECKWM_MSG -f tree.children.0.type get_tree)\" = window ]" ||
     fail "single-child container not collapsed"
 
-# Tabbed: only the focused window is mapped.
+# Tabbed: only the focused window is shown.
 cmd layout tabbed
-win_mapped "$b_WIN" || fail "focused tab unmapped"
-win_mapped "$a_WIN" && fail "background tab still mapped"
+win_mapped "$b_WIN" || fail "focused tab hidden"
+win_mapped "$a_WIN" && fail "background tab still shown"
+xprop -id "$a_WIN" WM_STATE | grep -q Iconic || fail "hidden tab not Iconic"
 cmd focus right
 win_mapped "$a_WIN" || fail "focus right did not switch tabs"
-win_mapped "$b_WIN" && fail "previous tab still mapped"
+win_mapped "$b_WIN" && fail "previous tab still shown"
 cmd layout toggle split
 win_mapped "$b_WIN" || fail "toggle split did not restore B"
+xprop -id "$b_WIN" WM_STATE | grep -q Normal || fail "shown window not Normal"
 
 # Fullscreen covers the whole screen and sets _NET_WM_STATE.
 cmd fullscreen

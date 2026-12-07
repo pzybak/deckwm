@@ -40,8 +40,56 @@ static void usage(void)
     exit(2);
 }
 
+/* --send TYPE WIN [ARGS...]: send an EWMH client message to the root, the
+ * way pagers and apps do, then exit.
+ *   state WIN add|remove|toggle NAME   _NET_WM_STATE (NAME without prefix)
+ *   active WIN [SOURCE]                _NET_ACTIVE_WINDOW (default source 1)
+ *   close WIN                          _NET_CLOSE_WINDOW */
+static int send_message(int argc, char **argv)
+{
+    if (argc < 2)
+        usage();
+    conn = xcb_connect(NULL, NULL);
+    if (xcb_connection_has_error(conn))
+        return 1;
+    xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(conn)).data;
+    xcb_client_message_event_t ev = {
+        .response_type = XCB_CLIENT_MESSAGE,
+        .format = 32,
+        .window = (xcb_window_t)strtoul(argv[1], NULL, 0),
+    };
+    if (!strcmp(argv[0], "state") && argc == 4) {
+        char name[96];
+        snprintf(name, sizeof name, "_NET_WM_STATE_%s", argv[3]);
+        ev.type = atom("_NET_WM_STATE");
+        ev.data.data32[0] = !strcmp(argv[2], "remove") ? 0 : !strcmp(argv[2], "add") ? 1 : 2;
+        ev.data.data32[1] = atom(name);
+        ev.data.data32[3] = 1;
+    } else if (!strcmp(argv[0], "active")) {
+        ev.type = atom("_NET_ACTIVE_WINDOW");
+        ev.data.data32[0] = argc > 2 ? (uint32_t)atoi(argv[2]) : 1;
+    } else if (!strcmp(argv[0], "close")) {
+        ev.type = atom("_NET_CLOSE_WINDOW");
+        ev.data.data32[1] = 2;
+    } else {
+        usage();
+    }
+    xcb_generic_error_t *err = xcb_request_check(conn, xcb_send_event_checked(conn, 0,
+        scr->root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+        (const char *)&ev));
+    if (err) {
+        fprintf(stderr, "testclient: SendEvent failed with error %u\n", err->error_code);
+        free(err);
+        return 1;
+    }
+    xcb_disconnect(conn);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--send"))
+        return send_message(argc - 2, argv + 2);
     const char *cls = "deckwm-testclient", *title = "deckwm test client";
     const char *type = NULL;
     int w = 300, h = 200, minw = 0, minh = 0, maxw = 0, maxh = 0;

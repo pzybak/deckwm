@@ -79,6 +79,11 @@ win_geom() {
         END { print x, y, w, h }'
 }
 
+# frame_of WIN: the window's parent (its deckwm frame).
+frame_of() {
+    xwininfo -tree -id "$1" | awk '/Parent window id:/ { print $4 }'
+}
+
 # win_mapped WIN: succeed if the window is viewable.
 win_mapped() {
     xwininfo -id "$1" | grep -q 'Map State: IsViewable'

@@ -16,6 +16,18 @@ static void dump_client(struct json_writer *w, const struct client *c)
     jw_key(w, "instance"); jw_str(w, c->instance);
     jw_key(w, "title"); jw_str(w, c->title);
     jw_key(w, "focused"); jw_bool(w, c == wm.focus);
+    jw_key(w, "floating"); jw_bool(w, c->floating);
+    jw_key(w, "fullscreen"); jw_bool(w, c->fullscreen);
+    jw_key(w, "urgent"); jw_bool(w, c->urgent);
+    jw_key(w, "visible"); jw_bool(w, c->visible);
+    jw_key(w, "pid"); jw_int(w, c->pid);
+    jw_key(w, "frame"); jw_int(w, c->frame);
+    jw_key(w, "transient_for"); jw_int(w, c->transient_for);
+    static const char *const types[] = {
+        "normal", "dialog", "utility", "toolbar", "splash", "menu",
+        "notification", "dock", "desktop",
+    };
+    jw_key(w, "type"); jw_str(w, types[c->type]);
     jw_key(w, "geometry");
     jw_obj_begin(w);
     jw_key(w, "x"); jw_int(w, c->x);
@@ -69,7 +81,7 @@ static void dump_tree(struct json_writer *w)
 {
     jw_obj_begin(w);
     jw_key(w, "tree");
-    dump_con(w, wm.ws);
+    dump_con(w, wm.cur->ws);
     jw_key(w, "clients");
     jw_arr_begin(w);
     struct client *c;
