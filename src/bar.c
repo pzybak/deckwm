@@ -233,13 +233,9 @@ int bar_thickness(const struct theme *t, const struct bar_metrics *m, enum bar_s
         return 0;
     if (!vertical(side))
         return m->line + 2 * m->pad + m->border;
-    /* Stacked: wide enough for the widest value we expect ("-61dBm",
-     * "▼340k", "74%", "14:32:07"). */
-    int w = measure(mctx, "-61dBm ");
-    int w2 = measure(mctx, "14:32:07");
-    if (w2 > w)
-        w = w2;
-    return w + 2 * m->pad + m->border;
+    /* Stacked: as narrow as the widest reading ("-61dBm"); the clock is
+     * split over two lines so it doesn't set the width. */
+    return measure(mctx, "-61dBm") + m->pad + m->border;
 }
 
 void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *m,
@@ -337,64 +333,94 @@ void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *
         return;
     }
 
-    /* Stacked side bar: blocks of label then value lines, separated by
-     * rules; the clock sits at the bottom. */
+    /* Stacked side bar: centered blocks (a dim label, then bright value
+     * lines) divided by rules with equal space on both sides; the clock
+     * sits at the bottom. */
     int inner_x = side == BAR_LEFT ? r.x : r.x + m->border;
     int w = r.w - m->border;
-    int x = inner_x + m->pad, clip = w - 2 * m->pad;
-    int y = r.y + m->pad;
+    int gap = m->pad;                       /* space above and below a rule */
+    int clip = w - 2;
+    int y = r.y + gap;
+    struct vctx { struct deco *d; int inner_x, w, clip; deco_measure_fn measure; void *mctx; }
+        vc = { d, inner_x, w, clip, measure, mctx };
+#define CENTER(s, yy, color) do { \
+        int cx_ = vc.inner_x + (vc.w - vc.measure(vc.mctx, (s))) / 2; \
+        if (cx_ < vc.inner_x + 1) cx_ = vc.inner_x + 1; \
+        push_text(vc.d, (s), cx_, (yy) + m->ascent, vc.inner_x + vc.w - cx_, (color)); \
+    } while (0)
+#define RULE(yy) push_rect(d, inner_x + gap / 2, (yy), w - gap, 1, t->bar_label)
     for (int i = 0; i < f->n; i++) {
         enum bar_field bf = f->f[i];
         if (bf == BF_CLOCK || bf == BF_TRAY)
             continue;
         if (bf == BF_GRID) {
-            int cw = (clip - 4) / 3;
+            int cw = (w - 2 * (gap / 2) - 4) / 3;
             int ch = cw * 3 / 5;
-            minimap(d, t, in, x, y, cw, ch, 2);
-            y += 3 * ch + 4 + m->pad;
+            int mx = inner_x + (w - (3 * cw + 4)) / 2;
+            minimap(d, t, in, mx, y, cw, ch, 2);
+            y += 3 * ch + 4 + gap / 2;
             bar_field_text(BF_GRID, in, label, sizeof label, value, sizeof value);
-            push_text(d, label, x, y + m->ascent, clip, t->bar_text);
+            CENTER(label, y, t->bar_text);
             y += m->line;
             if (*value) {
-                push_text(d, value, x, y + m->ascent, clip, t->bar_text);
+                CENTER(value, y, t->bar_text);
                 y += m->line;
             }
         } else {
             bool alert = bar_field_text(bf, in, label, sizeof label, value, sizeof value);
             if (!*label && !*value)
                 continue;
-            push_text(d, label, x, y + m->ascent, clip, t->bar_label);
+            CENTER(label, y, t->bar_label);
             y += m->line;
-            /* Long values (Wi-Fi) wrap at spaces into extra lines. */
+            /* Values wrap at spaces, one reading per line. */
             char *save = NULL, *tok = strtok_r(value, " ", &save);
             while (tok) {
-                push_text(d, tok, x, y + m->ascent, clip, alert ? t->alert : t->bar_text);
+                CENTER(tok, y, alert ? t->alert : t->bar_text);
                 y += m->line;
                 tok = strtok_r(NULL, " ", &save);
             }
         }
-        push_rect(d, inner_x + m->pad / 2, y + m->pad / 2, w - m->pad, 1, t->bar_label);
-        y += m->pad;
+        y += gap / 2;
+        RULE(y);
+        y += gap / 2 + 1;
     }
-    int bottom = r.y + r.h - m->pad;
+    int bottom = r.y + r.h - gap;
     for (int i = 0; i < f->n; i++) {
         if (f->f[i] == BF_CLOCK) {
-            bar_field_text(BF_CLOCK, in, label, sizeof label, value, sizeof value);
-            if (*label) {
-                push_text(d, label, x, bottom - m->line + m->ascent, clip, t->bar_label);
-                bottom -= m->line;
+            /* Two lines: hours:minutes bright, then seconds (and the date)
+             * dim, so the clock doesn't widen the bar. */
+            struct bar_input ci = *in;
+            ci.seconds = false;
+            bar_field_text(BF_CLOCK, &ci, label, sizeof label, value, sizeof value);
+            char secs[16] = "";
+            if (in->seconds) {
+                time_t tt = (time_t)in->now;
+                struct tm tm;
+                localtime_r(&tt, &tm);
+                snprintf(secs, sizeof secs, ":%02d", tm.tm_sec);
             }
-            push_text(d, value, x, bottom - m->line + m->ascent, clip, t->bar_text);
+            if (*label) {
+                bottom -= m->line;
+                CENTER(label, bottom, t->bar_label);
+            }
+            if (*secs) {
+                bottom -= m->line;
+                CENTER(secs, bottom, t->bar_label);
+            }
             bottom -= m->line;
-            push_rect(d, inner_x + m->pad / 2, bottom - m->pad / 2, w - m->pad, 1, t->bar_label);
-            bottom -= m->pad;
+            CENTER(value, bottom, t->bar_text);
+            bottom -= gap / 2 + 1;
+            RULE(bottom);
+            bottom -= gap / 2;
         }
         if (f->f[i] == BF_TRAY && in->tray_count > 0) {
-            /* Icons stack upward above the clock. */
-            int th = in->tray_count * (in->tray_icon + m->pad);
+            /* Icons stack upward above the clock, centered. */
+            int th = in->tray_count * (in->tray_icon + gap) - gap;
             *tray_x = inner_x + (w - in->tray_icon) / 2;
-            *tray_y = bottom - th + m->pad;
-            bottom -= th;
+            *tray_y = bottom - th;
+            bottom -= th + gap;
         }
     }
+#undef CENTER
+#undef RULE
 }
