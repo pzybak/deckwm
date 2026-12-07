@@ -202,7 +202,7 @@ TEST(config_directives)
 {
     struct config *c = config_load_string("", "t");
     CHECK_EQ_INT(c->bar.side, BAR_TOP);
-    CHECK_EQ_INT(c->bar.nfields, 6);
+    CHECK_EQ_INT(c->bar.nfields, 7);
     CHECK(c->bar.seconds);
     CHECK(c->bar.date);
     config_free(c);

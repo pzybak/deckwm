@@ -16,6 +16,7 @@ unit_tests = {
   'desktop' : files('unit/test_desktop.c'),
   'map' : files('unit/test_map.c'),
   'osd' : files('unit/test_osd.c'),
+  'notify' : files('unit/test_notify.c'),
 }
 
 lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'
@@ -33,12 +34,17 @@ testclient = executable('deckwm-testclient',
   meson.project_source_root() / 'tools/testclient.c',
   dependencies : [xcb, xcb_icccm, xcb_randr])
 
+notify_test = executable('deckwm-notify-test',
+  meson.project_source_root() / 'tools/notify-test.c',
+  dependencies : [libsystemd])
+
 xvfb = find_program('Xvfb', required : false)
 if get_option('integration_tests') and xvfb.found()
   integ_runner = find_program('integ/run.sh')
   integ_env = [
     'DECKWM_TESTCLIENT=' + testclient.full_path(),
     'DECKWM_MSG=' + deckwm_msg.full_path(),
+    'DECKWM_NOTIFY=' + notify_test.full_path(),
     lsan_env,
   ]
   # Screen sizes for tests that need something other than 1920x1080.
@@ -63,11 +69,12 @@ if get_option('integration_tests') and xvfb.found()
     'console',
     'map',
     'laptop',
+    'notify',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,
       args : [deckwm.full_path(), meson.current_source_dir() / 'integ' / (name + '.sh')],
-      depends : [deckwm, deckwm_msg, testclient],
+      depends : [deckwm, deckwm_msg, testclient, notify_test],
       env : integ_env + ['DECKWM_TEST_SIZE=' + integ_sizes.get(name, '1920x1080')],
       suite : 'integ',
       is_parallel : false,

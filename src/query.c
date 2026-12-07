@@ -7,6 +7,7 @@
 #include "gridmap.h"
 #include "ipc.h"
 #include "laptop.h"
+#include "notifyd.h"
 #include "ipc_proto.h"
 #include "json.h"
 #include "wm.h"
@@ -226,6 +227,8 @@ bool query_handle_ipc(uint32_t type, const char *payload, size_t len,
         gridmap_dump(&w);
         jw_key(&w, "osd");
         laptop_dump(&w);
+        jw_key(&w, "notifications");
+        notifyd_dump(&w);
         jw_obj_end(&w);
         break;
     case IPC_GET_VERSION:

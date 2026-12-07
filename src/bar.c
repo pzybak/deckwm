@@ -130,9 +130,15 @@ bool bar_field_text(enum bar_field f, const struct bar_input *in, char *label, s
         snprintf(value, vlen, "%d%%", st->backlight_percent);
         return false;
     case BF_NOTIFY:
+        /* Only there when it has something to say: missed notifications
+         * or do-not-disturb ("MSG 3", "MSG DND", "MSG DND 3"). */
+        if (!in->dnd && in->notify_count <= 0)
+            return false;
         snprintf(label, llen, "MSG");
-        if (in->dnd)
-            snprintf(value, vlen, "DND%s", in->notify_count ? "+" : "");
+        if (in->dnd && in->notify_count > 0)
+            snprintf(value, vlen, "DND %d", in->notify_count);
+        else if (in->dnd)
+            snprintf(value, vlen, "DND");
         else
             snprintf(value, vlen, "%d", in->notify_count);
         return in->notify_count > 0 && !in->dnd;

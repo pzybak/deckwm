@@ -56,6 +56,16 @@ bindsym XF86Display display
 # Where the readout appears and for how long (ms).
 osd position bottom
 osd timeout 1500
+
+# Notifications: deckwm is the desktop's notification daemon (unless
+# another one, like dunst, already runs). Click a card to open it,
+# right-click to dismiss. Do-not-disturb holds back all but critical ones;
+# the bar counts what you missed and :notifications lists the last 50.
+bindsym $mod+n notify dismiss
+bindsym $mod+Shift+n notify dismiss-all
+bindsym $mod+Ctrl+n notify dnd toggle
+notify position top-right
+notify timeout 5000
 # Size: a percentage of the screen or pixels, and how many result rows.
 console width 50%
 console rows 8

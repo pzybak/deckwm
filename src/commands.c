@@ -6,6 +6,7 @@
 #include "gridmap.h"
 #include "laptop.h"
 #include "log.h"
+#include "notifyd.h"
 #include "restart.h"
 #include "spawn.h"
 #include "wm.h"
@@ -649,6 +650,37 @@ static bool c_osd(struct cmd_ctx *ctx, const struct words *w)
     return laptop_show(what, &err) || cmd_fail(ctx, "%s", err);
 }
 
+static bool c_notify(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *what = w->v[1];
+    const char *arg = w->n > 2 ? w->v[2] : "toggle";
+    if (!strcmp(what, "dismiss") || !strcmp(what, "dismiss-all")) {
+        if (w->n > 2)
+            return cmd_fail(ctx, "notify %s takes nothing more", what);
+        if (!ctx->dry_run)
+            notifyd_dismiss(!strcmp(what, "dismiss-all"));
+        return true;
+    }
+    if (!strcmp(what, "dnd")) {
+        int mode = !strcmp(arg, "toggle") ? -1 : !strcmp(arg, "on") ? 1 : !strcmp(arg, "off") ? 0
+                 : -2;
+        if (mode == -2)
+            return cmd_fail(ctx, "notify dnd takes on, off or toggle");
+        if (!ctx->dry_run)
+            notifyd_dnd(mode);
+        return true;
+    }
+    return cmd_fail(ctx, "usage: notify dismiss|dismiss-all|dnd [on|off|toggle]");
+}
+
+static bool c_notifications(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    return notifyd_history(&err) || cmd_fail(ctx, "%s", err);
+}
+
 static bool c_map(struct cmd_ctx *ctx, const struct words *w)
 {
     bool window = w->n > 1 && !strcmp(w->v[1], "window");
@@ -685,6 +717,8 @@ const struct cmd_def cmd_table[] = {
     { "wifi", 1, 1, c_wifi, "wifi toggle" },
     { "display", 0, 0, c_display, "display" },
     { "osd", 1, 1, c_osd, "osd volume|mic|brightness|wifi" },
+    { "notify", 1, 2, c_notify, "notify dismiss|dismiss-all|dnd [on|off|toggle]" },
+    { "notifications", 0, 0, c_notifications, "notifications" },
     { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
     { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
     { "ice", 1, 1, c_ice, "ice NAME" },

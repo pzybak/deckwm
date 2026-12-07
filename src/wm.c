@@ -10,6 +10,7 @@
 #include "keys.h"
 #include "laptop.h"
 #include "log.h"
+#include "notifyd.h"
 #include "restart.h"
 #include "spawn.h"
 #include "bar.h"
@@ -544,7 +545,7 @@ void wm_bars_changed(void)
         }
         struct bar_input in = {
             .st = &wm.status, .coords = NULL, .name = o->node->name,
-            .notify_count = 0, .dnd = false,
+            .notify_count = notifyd_missed(), .dnd = notifyd_dnd_on(),
             .seconds = wm.config->bar.seconds, .date = wm.config->bar.date,
             .now = (long)time(NULL),
         };
@@ -808,6 +809,7 @@ void wm_client_forget(struct client *c)
 bool wm_is_own_window(xcb_window_t win)
 {
     return win == wm.check_win || win == wm.root || comp_is_own_window(win) ||
+           notifyd_owns(win) ||
            tray_owns(win) || tray_is_wrapper(win, NULL);
 }
 
@@ -1128,6 +1130,8 @@ static void on_enter_notify(const xcb_enter_notify_event_t *ev)
 static void on_button_press(const xcb_button_press_event_t *ev)
 {
     wm.last_time = ev->time;
+    if (notifyd_button(ev))
+        return;
     if (deck_is_open() || gridmap_is_open()) {
         if (!deck_button(ev))
             gridmap_button(ev);
@@ -1199,7 +1203,11 @@ static void handle_event(xcb_generic_event_t *ev)
     case XCB_KEY_RELEASE: on_key((void *)ev, true); break;
     case XCB_BUTTON_PRESS: on_button_press((void *)ev); break;
     case XCB_BUTTON_RELEASE: floating_button_release((void *)ev); break;
-    case XCB_MOTION_NOTIFY: floating_motion((void *)ev); break;
+    case XCB_MOTION_NOTIFY:
+        if (!notifyd_motion((void *)ev))
+            floating_motion((void *)ev);
+        break;
+    case XCB_LEAVE_NOTIFY: notifyd_leave((void *)ev); break;
     case XCB_ENTER_NOTIFY: on_enter_notify((void *)ev); break;
     case XCB_MAP_REQUEST: on_map_request((void *)ev); break;
     case XCB_CONFIGURE_REQUEST: on_configure_request((void *)ev); break;
@@ -1492,6 +1500,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
         wm_frame_damaged(fc);
     tray_init();
     laptop_init();
+    notifyd_init();
     wm_bars_changed();
     xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(wm.conn,
         xcb_query_pointer(wm.conn, wm.root), NULL);
@@ -1513,6 +1522,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
 
 void wm_fini(void)
 {
+    notifyd_fini();
     laptop_fini();
     gridmap_fini();
     deck_fini();
