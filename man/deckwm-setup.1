@@ -1,0 +1,85 @@
+.TH DECKWM-SETUP 1 2026-12-07 "deckwm 1.0.0" "User Commands"
+.nh
+.SH NAME
+deckwm\-setup \- change deckwm's settings in a terminal wizard
+.SH SYNOPSIS
+.B deckwm\-setup
+.RB [ \-\-first\-run ]
+.SH DESCRIPTION
+.B deckwm\-setup
+walks through deckwm's common settings and writes them to
+.IR ~/.config/deckwm/config .
+.PP
+The steps:
+.TP
+.B checks
+Which programs deckwm uses are installed (xsecurelock, brightnessctl,
+rfkill, xrandr, a terminal), what you lose without each, and the
+command that installs the missing ones on this distribution (from
+.IR /etc/os-release ).
+.TP
+.B keys
+The mod key (Super or Alt) and the terminal.
+.TP
+.B look
+Theme, with its colors; text size; effects, the battery level that turns
+them off, and slide length.
+.TP
+.B bar
+Position, which fields show, seconds, date.
+.TP
+.B laptop
+Idle lock, screen\-off delay, where the key readout and notifications
+appear.
+.TP
+.B review
+Every change, old value and new, before saving.
+.PP
+While deckwm is running, each change shows on screen as you make it.
+Quitting without saving puts the old settings back.
+.PP
+Saving rewrites only the lines for the settings you changed, where they
+are. Comments and your own lines stay. A setting the file doesn't have
+yet is added at the end under a "# Added by deckwm\-setup" comment.
+The old file is kept as
+.IR config.bak ,
+and deckwm reloads.
+.SH OPTIONS
+.TP
+.B \-\-first\-run
+What deckwm starts at a login with no config of your own: first ask
+whether to use the default config or go step by step. Quitting, or
+closing the terminal, writes the default config, so the next login
+doesn't ask again. Ignored if a config already exists.
+.SH KEYS
+.TP
+.BR Up / Down " (or " k / j )
+Move between settings.
+.TP
+.BR Left / Right " (or " h / l "), " Space
+Change the setting; toggle.
+.TP
+.BR Tab ", " Shift+Tab ", " Enter
+Next step, previous step; Enter on the review step saves.
+.TP
+.B s
+Save.
+.TP
+.BR q ", " Escape
+Quit; asks first if something changed.
+.SH FILES
+.TP
+.I ~/.config/deckwm/config
+The config it edits (or
+.IR $XDG_CONFIG_HOME/deckwm/config ).
+.TP
+.I ~/.config/deckwm/config.bak
+The file before the last save.
+.SH NOTES
+Settings in files the config
+.BR include s
+are not changed; edit those by hand. A terminal of at least 80x24 is
+needed.
+.SH SEE ALSO
+.BR deckwm (1),
+.BR deckwm (5)

@@ -81,6 +81,7 @@ if get_option('integration_tests') and xvfb.found()
     'lock',
     'startup',
     'setup',
+    't490_check',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,

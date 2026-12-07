@@ -1,0 +1,293 @@
+.TH DECKWM 5 2026-12-07 "deckwm 1.0.0" "File Formats"
+.nh
+.SH NAME
+deckwm \- configuration of the deckwm window manager
+.SH SYNOPSIS
+.I ~/.config/deckwm/config
+.br
+.I ~/.config/deckwm/profile
+.br
+.I ~/.config/deckwm/themes/*.theme
+.SH DESCRIPTION
+deckwm reads
+.I $XDG_CONFIG_HOME/deckwm/config
+(normally
+.IR ~/.config/deckwm/config ),
+then
+.IR $XDG_CONFIG_DIRS/deckwm/config ,
+and uses its built\-in default if neither exists. The shipped default is
+a commented example of most settings;
+.BR deckwm\-setup (1)
+edits the common ones for you.
+.PP
+Lines look like i3's. Blank lines and lines starting with
+.B #
+are ignored. A line ending in a backslash continues on the next one.
+Words are split at spaces; "double" and 'single' quotes group them, and
+a backslash escapes the next character. A setting given twice keeps the
+last value. Mistakes are reported with their file and line by
+.B deckwm \-\-check\-config
+and on the boot panel; deckwm still starts.
+.PP
+Reload with
+.B $mod+Shift+c
+.RB ( reload ).
+.SH BASICS
+.TP
+.BI "set $" "name value"
+Define a variable; later lines can use
+.BI $ name\fR.
+Unknown $words are left alone, so shell variables reach
+.B exec
+lines.
+.TP
+.BI "include " path
+Read another file here. Relative paths are relative to this file;
+.B ~
+and globs work.
+.TP
+.BI "exec " command
+Run
+.I command
+with /bin/sh once at login (not after a restart).
+.TP
+.BI "exec_always " command
+Run it at login, after a restart and after every reload.
+.SH KEYS
+.TP
+.BI "bindsym " "\fR[\fB\-\-release\fR] " "mods+key command"
+Run a command (see
+.BR deckwm (1))
+when the key is pressed, or released.
+.I mods
+are
+.BR Mod4 / Super ,
+.BR Mod1 / Alt ,
+.BR Control / Ctrl ,
+.BR Shift ,
+.BR Mod2 ,
+.BR Mod3 ,
+.BR Mod5 ,
+joined with +;
+.I key
+is an X keysym name such as
+.BR Return ,
+.B grave
+or
+.BR XF86AudioMute .
+A later binding of the same key replaces the earlier one.
+.TP
+.BI "bindcode " "\fR[\fB\-\-release\fR] " "mods+code command"
+The same, by keycode (8\(en255).
+.TP
+.BI "floating_modifier " mod
+Hold it and drag with the left button to move a floating window, the
+right one to resize it. Default Mod4.
+.TP
+.BR "focus_follows_mouse yes" | no
+Default yes.
+.SH GRID AND MONITORS
+.TP
+.BI "grid.max " cols x rows
+How far the grid of nodes can grow, 1\(en64 each. Default 8x6.
+.TP
+.BI "output " name " scale " factor
+UI scale for a monitor, 0.5\(en4. Normally worked out from its size so
+text is the same physical size everywhere.
+.TP
+.BI "output " name " bar " side
+A bar position for one monitor.
+.SH LOOK
+.TP
+.BI "theme " name
+A theme file (see
+.BR THEMES ).
+Shipped:
+.BR phosphor\-green " (default), " phosphor\-amber ", " sprawl\-noir .
+.TP
+.BI "font " name...
+Any installed font instead of the theme's.
+.TP
+.BI "font_size " points
+5\(en30, default 9. Sizes mean visible letter height, so every font
+looks the same size at the same setting.
+.TP
+.BR "compositor yes" | no
+Default yes. Without it there is no bar, console, map, readout or
+effects.
+.TP
+.BR "compositor_backend auto" | pixmap | copy
+How window contents reach the GPU: zero\-copy pixmaps (DRI3) or shared
+memory copies. Default auto.
+.TP
+.BR "effects yes" | no
+The theme's scanlines, glow and vignette, and the slides. Default yes.
+.TP
+.BI "effects_battery " percent
+Effects go off by themselves below this battery level and come back on
+the charger; 0 = never. Default 20.
+.TP
+.BI "animation_ms " ms
+Length of the slides, 0\(en1000; 0 keeps the look without motion.
+Default 150.
+.SH BAR
+.TP
+.BR "bar position top" | bottom | left | right | none
+Default top.
+.TP
+.BI "bar fields " field...
+In order, from:
+.BR grid ", " cpu ", " mem ", " disk ", " temp ", " wifi ", " vpn ,
+.BR battery ", " volume ", " brightness ", " notifications ", " clock ,
+.BR tray .
+Default grid notifications wifi battery volume clock tray.
+.B notifications
+only shows when you missed something or do\-not\-disturb is on.
+.TP
+.BR "bar seconds yes" | no ", " "bar date yes" | no
+Both default yes.
+.TP
+.BI "tray " class " original"
+This app's tray icon keeps its own colors instead of the theme's.
+.SH CONSOLE, READOUT, NOTIFICATIONS
+.TP
+.BR "console width " \fIN\fR% | \fIN\fRpx ", " "console rows " \fIN\fR
+Size of the deck console. Default 50% and 8 rows.
+.TP
+.BR "osd position bottom" | top | center ", " "osd timeout " \fIms\fR
+Where the laptop\-key readout appears, and for how long (300\(en10000).
+Default bottom, 1500.
+.TP
+.BR "notify position top\-right" | top\-left | bottom\-right | bottom\-left
+.TQ
+.BI "notify timeout " ms
+Notification cards (1000\(en120000 ms). Default top\-right, 5000.
+deckwm serves org.freedesktop.Notifications unless another daemon
+already does.
+.SH LOCKING
+.TP
+.BI "lock idle " minutes
+Lock after this long without input, 0\(en1440; 0 = never. Default 10.
+Not while an app holds a screen\-saver inhibitor (a video player) or a
+fullscreen window has focus. Needs deckwm built with xcb\-screensaver.
+.TP
+.BI "lock dpms " seconds
+After locking, turn the screen off after this long, 5\(en86400. Default
+60.
+.PP
+.BR xsecurelock (1)
+does the locking; deckwm draws the screen. It also locks before sleep,
+on lid close and on
+.BR "loginctl lock\-session" .
+.SH FLOATING AND ICE PANELS
+.TP
+.BI "ice " name " key " key " \fR[\fBclass \fIclass\fR] [\fBsize \fIW\fBx\fIH\fR] [\fBposition top\fR|\fBbottom\fR|\fBcenter\fR] \fBexec\fR " command
+A summoned floating window that drops over whatever node you are on and
+follows you around; the key shows and hides it. Sizes are pixels or
+percentages of the screen. Without
+.BR class ,
+the panel takes the first window its command opens.
+.SH STARTUP PROFILE
+Apps to start at login and where their windows go.
+.B :snapshot
+writes the current layout to
+.IR ~/.config/deckwm/profile ,
+which is read after the config; its lines replace any profile lines the
+config has.
+.TP
+.BI "app " name " \fR[\fBclass \fIclass\fR] \fBexec\fR " command
+Name an app and how to recognize its window (WM_CLASS class or
+instance). Without
+.BR class ,
+only the window of the process it started counts.
+.TP
+.BI "node " x,y " \fR[\fBname \fIname\fR] [" layout ]
+A node's name and layout.
+.I layout
+is an app name, or
+.BR h[ " ... " ]
+(side by side),
+.BR v[ " ... " ]
+(stacked),
+.BR t[ " ... " ]
+(tabbed) or
+.BR s[ " ... " ]
+(stacked tabs) holding layouts. Any item may be followed by its share of
+the parent, like
+.BR 60% .
+Each app in the layout is started once and its window fills that slot.
+.TP
+.BI "float " "x,y app px,py w" x h
+.TQ
+.BI "scratch " "app px,py w" x h
+A floating window on a node, or in the scratchpad; position on the
+monitor and size of the frame.
+.TP
+.BI "focus " x,y
+The node to show.
+.TP
+.BI "profile timeout " seconds
+How long a slot waits for its window before it goes away (5\(en600).
+Default 30.
+.PP
+Example:
+.PP
+.RS
+.nf
+app web class firefox exec firefox
+app term class kitty exec kitty
+node 1,1 name main h[ term 50% term ]
+node 2,1 name comms h[ web 65% v[ term term ] ]
+float 2,1 term 1200,200 600x800
+focus 1,1
+.fi
+.RE
+.SH BOOT PANEL
+.TP
+.BR "boot yes" | no
+The check panel at the first login after a boot, and at any login where
+something fails. Default yes.
+.SH THEMES
+A theme is a file
+.IR name .theme
+in
+.IR ~/.config/deckwm/themes/ ,
+.I $DECKWM_THEME_DIR
+or
+.IR /usr/share/deckwm/themes/ .
+Copy a shipped one to start. Its lines:
+.TP
+.BI "font " name
+.TQ
+.BR "frame square" | chamfer ", " "chamfer \fIpx\fR" ", " "border \fIpx\fR" ", " "gap \fIpx\fR" ", " "padding \fIpx\fR" ", " "grid \fIpx\fR"
+Shape and spacing, at a scale of 1.
+.TP
+.BI "separator " text ", title_separator " text
+Between fields, and between class and title.
+.TP
+.BR "class_case upper" | as\-is ", " "tag inverted" | plain ", " "tray_recolor yes" | no
+.TP
+.BI "color " slot " #rrggbb\fR|\fBnone"
+Slots:
+.BR background ", " grid ", " footer ", " alert ,
+.BR bar.background ", " bar.text ", " bar.label ", " bar.border ,
+and
+.BR text ", " header ", " border ", " tag ", " tagtext
+for each of
+.BR focused ", " unfocused ", " urgent
+(e.g.
+.BR focused.border ).
+.TP
+.BI "header.left " fields ", header.right " fields ", footer.right " fields
+What frames show:
+.BR tag ", " class ", " title ", " pid ", " cpu ", " mem ", " io ", " size .
+.TP
+.BR "alert cpu" | mem | io " \fIvalue\fR"
+Past this (percent, MB, kB/s) the field turns the alert color.
+.TP
+.BR "effect scanlines" | glow | vignette " \fIstrength\fR"
+0\(en10; 1 is the reference strength.
+.SH SEE ALSO
+.BR deckwm (1),
+.BR deckwm\-setup (1),
+.BR deckwm\-msg (1)

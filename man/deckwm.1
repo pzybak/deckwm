@@ -1,0 +1,289 @@
+.TH DECKWM 1 2026-12-07 "deckwm 1.0.0" "User Commands"
+.nh
+.SH NAME
+deckwm \- tiling window manager for laptops, with a built-in compositor
+.SH SYNOPSIS
+.B deckwm
+.RB [ \-c
+.IR file ]
+.RB [ \-\-debug ]
+.br
+.B deckwm \-\-check\-config
+.RB [ \-c
+.IR file ]
+.br
+.B deckwm \-\-version
+.SH DESCRIPTION
+.B deckwm
+is an X11 window manager styled after the console decks of 1980s
+cyberpunk. Every stylized element shows real information: window frames
+carry the program's process, CPU and memory; the bar shows the battery,
+Wi\-Fi, volume and clock; slots, panels and readouts say what the system
+actually reports.
+.PP
+Windows live on
+.IR nodes ,
+laid out on a grid that grows as you move into empty space (up to
+.BR grid.max ).
+Inside a node, windows tile the way they do in i3: side by side, stacked,
+tabbed or stacked tabs, with any number of nested splits. Each monitor
+shows its own node of the same grid.
+.PP
+deckwm draws everything itself with OpenGL ES 2 (EGL): frames, the bar,
+the deck console, the grid map, notifications, the key readout and the
+theme's effects (scanlines, glow, vignette, slides). Without the
+compositor (another one runs, or
+.B compositor no
+is set) windows still tile, but there is no bar, console, map or
+readout.
+.SS The first login
+At a login with no config of your own, deckwm opens
+.BR deckwm\-setup (1)
+in a terminal. Pick the default config or go through the settings; if
+the wizard is closed, the default config is written anyway.
+.SS The boot panel
+At the first login after the machine boots, a panel lists what came up:
+config, display, compositor, sound, power, network, the logind session,
+the screen locker, missing tools and the startup profile. It hides 3
+seconds after the last check finishes. When something fails (a mistake
+in the config, no screen locker), the panel shows at every login and
+stays until you press a key or click.
+.B :diag
+shows the same panel at any time, with frame times and recent warnings.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-config " \fIfile\fR"
+Read
+.I file
+instead of the usual config (see
+.BR FILES ).
+No first\-run wizard is started.
+.TP
+.B \-\-check\-config
+Parse the config, print each problem with its file and line, and exit:
+0 if it is clean, 1 otherwise.
+.TP
+.B \-\-debug
+Log everything to standard error, not just information and problems.
+.TP
+.B \-\-version
+Print the version and exit.
+.SH DEFAULT KEYS
+These come from the default config;
+.B $mod
+is Super unless you chose Alt in
+.BR deckwm\-setup (1).
+.TP
+.B $mod+Return
+Open a terminal.
+.TP
+.B $mod+d
+The deck console: find apps and open windows; start with
+.B :
+for deckwm commands,
+.B !
+for shell commands.
+.TP
+.BR $mod+g ", " $mod+Shift+g
+The grid map; a live map as a window.
+.TP
+.BR $mod+Left/Right/Up/Down ", " $mod+1 \(en 9
+Jack in to the neighboring node, or node 1\(en9.
+.TP
+.BR $mod+Shift+arrows ", " $mod+Ctrl+1 \(en 9 ", " $mod+Ctrl+0
+Carry the focused window to the neighboring node; pin a number to this
+node; release the pin.
+.TP
+.BR $mod+h/j/k/l ", " $mod+Shift+h/j/k/l
+Focus or move windows inside the node.
+.TP
+.BR $mod+a ", " $mod+z
+Focus the parent or child container.
+.TP
+.BR $mod+b ", " $mod+v ", " $mod+e ", " $mod+s ", " $mod+w
+Split sideways or vertically; toggle the split; stacked; tabbed.
+.TP
+.BR $mod+f ", " $mod+Shift+space
+Fullscreen; floating.
+.TP
+.BR $mod+minus ", " $mod+Shift+minus
+Show the scratchpad; move the window to it.
+.TP
+.B $mod+grave
+The ICE terminal: a panel that drops over whatever node you are on.
+.TP
+.BR $mod+o ", " $mod+Shift+o
+Jump to the next monitor; take the window along.
+.TP
+.BR $mod+Ctrl+h/j/k/l
+Resize.
+.TP
+.BR $mod+n ", " $mod+Shift+n ", " $mod+Ctrl+n
+Dismiss a notification; dismiss all; do\-not\-disturb.
+.TP
+.B $mod+Escape
+Lock the screen.
+.TP
+.B $mod+x
+Effects off and on.
+.TP
+.BR $mod+Shift+q ", " $mod+Shift+c ", " $mod+Shift+e
+Close the window; reload the config; exit.
+.TP
+.B Volume, brightness, Wi\-Fi and display keys
+Change the setting and show a readout of what the system reports.
+.SH COMMANDS
+Commands run from key bindings, the console's
+.B :
+mode and
+.BR deckwm\-msg (1).
+Several can be joined with
+.BR ; .
+.TP
+.BI "jack " target ", carry " target
+Go to a node, or take the focused window there.
+.I target
+is
+.BR left ", " right ", " up ", " down ,
+coordinates like
+.BR 3,2 ,
+a number 1\(en9, a node name,
+.B next
+or
+.BI "output " direction\fR.
+.TP
+.BR "focus " left | right | up | down | parent | child |\fIN\fR
+.TQ
+.BR "move " left | right | up | down | scratchpad
+.TQ
+.BR "split " h | v | toggle
+.TQ
+.BR "layout " splith | splitv | tabbed | stacking | "toggle " [ split | all ]
+.TQ
+.BR "resize " grow | shrink " " width | height " [\fIN\fR [" px | ppt ]]
+.TQ
+.BR "fullscreen " [ toggle | enable | disable "], " "floating " [ toggle | enable | disable ]
+.TQ
+.BR "kill " [ window | client ]
+Arrange windows, much as in i3.
+.TP
+.BR "name " [ "\-\-node \fIx,y\fR" "] [\fIname\fR], " "pin \fIN\fR " [\fIx,y\fR] ", " "unpin " [\fIN\fR]
+Name a node; pin a number key to it.
+.TP
+.BR "scratchpad show" ", " "ice \fIname\fR"
+Show the scratchpad; summon or dismiss an ICE panel.
+.TP
+.BR "console " [ apps | command | shell "], " "map " [ window ]
+Open the console or the grid map.
+.TP
+.BR "volume up" | down " [\fIN\fR] | " mute " | " mic\-mute
+.TQ
+.BR "brightness up" | down " [\fIN\fR]"
+.TQ
+.BR "wifi toggle" ", " display ", " "osd volume" | mic | brightness | wifi
+Laptop keys and their readout.
+.TP
+.BR "notify dismiss" | dismiss\-all | "dnd " [ on | off | toggle "], " notifications
+Notification cards, and the last 50 in the console.
+.TP
+.B lock
+Lock the screen now.
+.TP
+.B snapshot
+Write the current layout as the startup profile (see
+.BR deckwm (5)).
+.TP
+.B diag
+The live check panel. Escape closes it.
+.TP
+.BR "effects " [ toggle | on | off ]
+The theme's scanlines, glow, vignette and slides.
+.TP
+.BR "exec " [ \-\-no\-startup\-id "] \fIcommand\fR"
+Run a command with /bin/sh.
+.TP
+.BR reload ", " restart ", " exit
+Reload the config; restart in place (windows and layout stay); quit.
+.TP
+.BI "preview " file "\fR, \fBpreview off"
+Show another config without making it the config (used by
+.BR deckwm\-setup ).
+.TP
+.BI "screenshot " file.ppm
+Save what the compositor shows.
+.TP
+.BR "nop " [\fIcomment\fR]
+Do nothing.
+.SH ENVIRONMENT
+.TP
+.B TERMINAL
+The terminal
+.B deckwm\-terminal
+opens first; otherwise kitty, alacritty, wezterm, foot, st, urxvt or
+xterm, whichever is installed.
+.TP
+.BR XDG_CONFIG_HOME ", " XDG_CONFIG_DIRS
+Where the config is looked for.
+.TP
+.BR XDG_STATE_HOME ", " XDG_CACHE_HOME ", " XDG_RUNTIME_DIR
+Where the boot record, the console history, and the IPC socket and lock
+state go.
+.TP
+.B DECKWM_NO_SETUP
+When set, no first\-run wizard is started.
+.TP
+.B DECKWM_FRAME_TIMING
+When set (and not 0), frame times in
+.B :diag
+and
+.B get_diag
+include the GPU's work. Slightly slower; for measuring.
+.TP
+.B DECKWM_THEME_DIR
+Another directory to look for themes in.
+.SH FILES
+.TP
+.I ~/.config/deckwm/config
+Your config; if it is missing,
+.IR /etc/xdg/deckwm/config ,
+then the built\-in default. See
+.BR deckwm (5).
+.TP
+.I ~/.config/deckwm/profile
+The startup profile written by
+.BR :snapshot .
+.TP
+.IR ~/.config/deckwm/themes/ ", " /usr/share/deckwm/themes/
+Themes, yours first.
+.TP
+.I ~/.local/state/deckwm/last\-boot
+Which boot the boot panel last showed for.
+.TP
+.I ~/.cache/deckwm/history
+What you picked in the console, for ordering.
+.TP
+.I $XDG_RUNTIME_DIR/deckwm/ipc\-DISPLAY
+The socket
+.BR deckwm\-msg (1)
+talks to.
+.TP
+.I /usr/share/xsessions/deckwm.desktop
+The entry display managers list. With
+.BR startx ,
+put
+.B exec deckwm
+at the end of
+.IR ~/.xinitrc .
+.SH EXIT STATUS
+0 after
+.B exit
+or SIGTERM; 1 if deckwm cannot start (another window manager runs, no
+display).
+.SH SEE ALSO
+.BR deckwm (5),
+.BR deckwm\-msg (1),
+.BR deckwm\-setup (1),
+.BR xsecurelock (1),
+.BR i3 (1)
+.SH AUTHOR
+Paul Zybak. https://github.com/pzybak/deckwm
