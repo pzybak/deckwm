@@ -629,6 +629,18 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             c->osd_timeout_ms = (int)ms;
         else
             add_error(p, "usage: osd position bottom|top|center | osd timeout 300-10000");
+    } else if (!strcmp(d, "lock")) {
+        /* lock idle MINUTES (0 = never) | lock dpms SECONDS */
+        char *end = NULL;
+        long v = w.n == 3 ? strtol(w.v[2], &end, 10) : -1;
+        bool num = end && end != w.v[2] && !*end;
+        if (w.n == 3 && !strcmp(w.v[1], "idle") && num && v >= 0 && v <= 1440)
+            c->lock_idle_min = (int)v;
+        else if (w.n == 3 && !strcmp(w.v[1], "dpms") && num && v >= 5 && v <= 86400)
+            c->lock_dpms_s = (int)v;
+        else
+            add_error(p, "usage: lock idle 0-1440 (minutes, 0 = never) | lock dpms 5-86400 "
+                         "(seconds)");
     } else if (!strcmp(d, "notify")) {
         /* notify position top-right|top-left|bottom-right|bottom-left | notify timeout MS */
         static const char *const corners[] = { "top-right", "top-left", "bottom-right",
@@ -782,6 +794,8 @@ static struct config *config_new(void)
     c->osd_timeout_ms = 1500;
     c->notify_corner = 0;       /* top-right */
     c->notify_timeout_ms = 5000;
+    c->lock_idle_min = 10;
+    c->lock_dpms_s = 60;
     c->font_size = 9;
     /* The agreed default bar: grid, Wi-Fi, battery, volume, clock. */
     c->bar.side = BAR_TOP;

@@ -66,6 +66,15 @@ bindsym $mod+Shift+n notify dismiss-all
 bindsym $mod+Ctrl+n notify dnd toggle
 notify position top-right
 notify timeout 5000
+
+# Locking (xsecurelock does it; deckwm draws it). Also locks before
+# sleep, on lid close and on `loginctl lock-session`. Idle locking waits
+# while an app (a video player) asks the screen to stay on.
+bindsym $mod+Escape lock
+# Minutes without input before locking (0 = never), and seconds after
+# locking before the panel turns off.
+lock idle 10
+lock dpms 60
 # Size: a percentage of the screen or pixels, and how many result rows.
 console width 50%
 console rows 8

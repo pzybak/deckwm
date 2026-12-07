@@ -7,6 +7,8 @@
  *                           or "closed REASON" for it
  *   deckwm-notify-test --close ID
  *   deckwm-notify-test --caps | --info
+ *   deckwm-notify-test --inhibit APP   org.freedesktop.ScreenSaver.Inhibit,
+ *                           held until killed
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +55,7 @@ int main(int argc, char **argv)
     const char *actions[32];
     int nact = 0;
     int caps = 0, info = 0;
+    const char *inhibit = NULL;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 #define ARG(name) (!strcmp(a, name) && v && ++i)
@@ -66,6 +69,7 @@ int main(int argc, char **argv)
         else if (ARG("--close")) close_id = (uint32_t)strtoul(v, NULL, 10);
         else if (ARG("--action") && nact < 30) actions[nact++] = v;
         else if (!strcmp(a, "--wait")) wait = 1;
+        else if (ARG("--inhibit")) inhibit = v;
         else if (!strcmp(a, "--caps")) caps = 1;
         else if (!strcmp(a, "--info")) info = 1;
         else {
@@ -80,6 +84,22 @@ int main(int argc, char **argv)
         return die("session bus", rc);
     sd_bus_error err = SD_BUS_ERROR_NULL;
     sd_bus_message *reply = NULL;
+    if (inhibit) {
+        /* Like a video player: keep the screen awake until killed. */
+        rc = sd_bus_call_method(bus, "org.freedesktop.ScreenSaver",
+                                "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver",
+                                "Inhibit", &err, &reply, "ss", inhibit, "playing a video");
+        if (rc < 0) {
+            fprintf(stderr, "deckwm-notify-test: %s\n", err.message ? err.message : "failed");
+            return 1;
+        }
+        uint32_t cookie = 0;
+        sd_bus_message_read(reply, "u", &cookie);
+        printf("%u\n", cookie);
+        fflush(stdout);
+        for (;;)
+            pause();
+    }
     if (caps || info) {
         rc = sd_bus_call_method(bus, DEST, PATH, DEST, caps ? "GetCapabilities"
                                                             : "GetServerInformation",

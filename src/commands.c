@@ -5,6 +5,7 @@
 #include "floating.h"
 #include "gridmap.h"
 #include "laptop.h"
+#include "lock.h"
 #include "log.h"
 #include "notifyd.h"
 #include "restart.h"
@@ -673,6 +674,14 @@ static bool c_notify(struct cmd_ctx *ctx, const struct words *w)
     return cmd_fail(ctx, "usage: notify dismiss|dismiss-all|dnd [on|off|toggle]");
 }
 
+static bool c_lock(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    return lock_now(&err) || cmd_fail(ctx, "%s", err);
+}
+
 static bool c_notifications(struct cmd_ctx *ctx, const struct words *w)
 {
     if (ctx->dry_run)
@@ -719,6 +728,7 @@ const struct cmd_def cmd_table[] = {
     { "osd", 1, 1, c_osd, "osd volume|mic|brightness|wifi" },
     { "notify", 1, 2, c_notify, "notify dismiss|dismiss-all|dnd [on|off|toggle]" },
     { "notifications", 0, 0, c_notifications, "notifications" },
+    { "lock", 0, 0, c_lock, "lock" },
     { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
     { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
     { "ice", 1, 1, c_ice, "ice NAME" },

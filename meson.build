@@ -17,6 +17,7 @@ add_project_arguments(
   '-DDECKWM_SOURCE_FONT_DIR="@0@"'.format(meson.project_source_root() / 'data/fonts'),
   '-DDECKWM_THEME_DIR="@0@"'.format(get_option('prefix') / get_option('datadir') / 'deckwm/themes'),
   '-DDECKWM_SOURCE_THEME_DIR="@0@"'.format(meson.project_source_root() / 'data/themes'),
+  '-DDECKWM_LIBEXEC_DIR="@0@"'.format(get_option('prefix') / get_option('libexecdir') / 'deckwm'),
   cc.get_supported_arguments([
     '-Wshadow',
     '-Wstrict-prototypes',
@@ -43,6 +44,12 @@ gfx_deps = [
   dependency('xcb-shape'),
 ]
 xcb_xkb = dependency('xcb-xkb')
+# Idle time for `lock idle`. Part of libxcb on Arch; a separate -dev
+# package on Debian/Ubuntu. Without it, idle locking is left out.
+xcb_screensaver = dependency('xcb-screensaver', required : false)
+if xcb_screensaver.found()
+  add_project_arguments('-DHAVE_XCB_SCREENSAVER', language : 'c')
+endif
 xkbcommon = dependency('xkbcommon')
 xkbcommon_x11 = dependency('xkbcommon-x11')
 
@@ -66,10 +73,12 @@ core_src = files(
   'src/desktop.c',
   'src/fx.c',
   'src/grid.c',
+  'src/lockui.c',
   'src/map.c',
   'src/notify.c',
   'src/osd.c',
   'src/procstat.c',
+  'src/raster.c',
   'src/status.c',
   'src/theme.c',
   'src/ipc_proto.c',
@@ -92,6 +101,7 @@ wm_src = files(
   'src/ipc.c',
   'src/keys.c',
   'src/laptop.c',
+  'src/lock.c',
   'src/notifyd.c',
   'src/main.c',
   'src/output.c',
@@ -112,9 +122,20 @@ core = declare_dependency(link_with : core_lib, include_directories : core_inc,
 
 deckwm = executable('deckwm',
   wm_src + [default_config_c],
-  dependencies : [core, xcb, xcb_icccm, xcb_randr, xcb_res, xcb_xkb, xkbcommon_x11]
-    + gfx_deps + sys_deps,
+  dependencies : [core, xcb, xcb_icccm, xcb_randr, xcb_res, xcb_xkb, xkbcommon_x11,
+    xcb_screensaver] + gfx_deps + sys_deps,
   install : true)
+
+# The lock screen's helpers, run by xsecurelock (their names must start
+# with auth_ / saver_).
+helper_src = files('src/lockhelper.c')
+helper_deps = [core, xcb, xcb_randr, xcb_xkb]
+auth_deckwm = executable('auth_deckwm', ['src/auth_deckwm.c', default_config_c] + helper_src,
+  dependencies : helper_deps,
+  install : true, install_dir : get_option('libexecdir') / 'deckwm')
+saver_deckwm = executable('saver_deckwm', ['src/saver_deckwm.c', default_config_c] + helper_src,
+  dependencies : helper_deps,
+  install : true, install_dir : get_option('libexecdir') / 'deckwm')
 
 deckwm_msg = executable('deckwm-msg',
   files('src/buf.c', 'src/ipc_proto.c', 'src/json.c', 'src/msg.c'),

@@ -7,6 +7,7 @@
 #include "gridmap.h"
 #include "ipc.h"
 #include "laptop.h"
+#include "lock.h"
 #include "notifyd.h"
 #include "ipc_proto.h"
 #include "json.h"
@@ -229,6 +230,8 @@ bool query_handle_ipc(uint32_t type, const char *payload, size_t len,
         laptop_dump(&w);
         jw_key(&w, "notifications");
         notifyd_dump(&w);
+        jw_key(&w, "lock");
+        lock_dump(&w);
         jw_obj_end(&w);
         break;
     case IPC_GET_VERSION:

@@ -16,6 +16,7 @@ script=tools/theme-shots.sh
 [ "${1:-}" = map ] && script=tools/map-shots.sh
 [ "${1:-}" = osd ] && script=tools/osd-shots.sh
 [ "${1:-}" = notify ] && script=tools/notify-shots.sh
+[ "${1:-}" = lock ] && script=tools/lock-shots.sh
 SHOTS_OUT=/tmp/shots DECKWM_TESTCLIENT=build/tests/deckwm-testclient \
     DECKWM_MSG=build/deckwm-msg DECKWM_NOTIFY=build/tests/deckwm-notify-test \
     sh tests/integ/run.sh build/deckwm "$script"

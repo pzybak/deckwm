@@ -19,8 +19,12 @@ TMPDIR=$(mktemp -d)
 export DECKWM_TEST_TMP="$TMPDIR"
 export XDG_RUNTIME_DIR="$TMPDIR/run"
 mkdir -m 0700 "$XDG_RUNTIME_DIR"
-# Keep tests off the real session bus; tests that need one start their own.
+# Keep tests off the real session and system buses (logind); tests that
+# need one start their own.
 unset DBUS_SESSION_BUS_ADDRESS
+# WSLg's Wayland socket isn't ours (xsecurelock refuses to lock with it).
+unset WAYLAND_DISPLAY
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMPDIR/no-system-bus"
 
 # Pick a free display number. High numbers avoid any real session (WSLg
 # and desktops use :0).

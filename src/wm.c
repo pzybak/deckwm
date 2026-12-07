@@ -9,6 +9,7 @@
 #include "gridmap.h"
 #include "keys.h"
 #include "laptop.h"
+#include "lock.h"
 #include "log.h"
 #include "notifyd.h"
 #include "restart.h"
@@ -1501,6 +1502,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     tray_init();
     laptop_init();
     notifyd_init();
+    lock_init();
     wm_bars_changed();
     xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(wm.conn,
         xcb_query_pointer(wm.conn, wm.root), NULL);
@@ -1522,6 +1524,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
 
 void wm_fini(void)
 {
+    lock_fini();
     notifyd_fini();
     laptop_fini();
     gridmap_fini();

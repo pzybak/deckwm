@@ -1,0 +1,142 @@
+/* fake-logind: just enough of org.freedesktop.login1 on a test bus to
+ * check deckwm's sleep and lock-session handling.
+ *
+ * Commands on stdin, one per line:
+ *   sleep   emit PrepareForSleep(true); prints "released" once every
+ *           delay inhibitor taken so far is closed (the lock is up)
+ *   wake    emit PrepareForSleep(false)
+ *   lock    emit Session.Lock
+ * Prints "inhibit WHAT MODE", "lockedhint 0|1" as deckwm calls in.
+ */
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <systemd/sd-bus.h>
+#include <unistd.h>
+
+#define NAME "org.freedesktop.login1"
+#define MGR "/org/freedesktop/login1"
+#define SESSION "/org/freedesktop/login1/session/test"
+
+static int inhib[16];
+static int ninhib;
+static int waiting;
+
+static int m_session(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    return sd_bus_reply_method_return(m, "o", SESSION);
+}
+
+static int m_inhibit(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    const char *what, *who, *why, *mode;
+    int rc = sd_bus_message_read(m, "ssss", &what, &who, &why, &mode);
+    if (rc < 0)
+        return rc;
+    int p[2];
+    if (pipe(p) < 0)
+        return -errno;
+    if (ninhib < 16)
+        inhib[ninhib++] = p[0];
+    printf("inhibit %s %s\n", what, mode);
+    fflush(stdout);
+    rc = sd_bus_reply_method_return(m, "h", p[1]);
+    close(p[1]);
+    return rc;
+}
+
+static int m_hint(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    int on;
+    int rc = sd_bus_message_read(m, "b", &on);
+    if (rc < 0)
+        return rc;
+    printf("lockedhint %d\n", on);
+    fflush(stdout);
+    return sd_bus_reply_method_return(m, "");
+}
+
+static const sd_bus_vtable mgr[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_METHOD("GetSessionByPID", "u", "o", m_session, 0),
+    SD_BUS_METHOD("GetSession", "s", "o", m_session, 0),
+    SD_BUS_METHOD("Inhibit", "ssss", "h", m_inhibit, 0),
+    SD_BUS_SIGNAL("PrepareForSleep", "b", 0),
+    SD_BUS_VTABLE_END,
+};
+
+static const sd_bus_vtable ses[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_METHOD("SetLockedHint", "b", "", m_hint, 0),
+    SD_BUS_SIGNAL("Lock", "", 0),
+    SD_BUS_VTABLE_END,
+};
+
+int main(void)
+{
+    sd_bus *bus;
+    if (sd_bus_open_system(&bus) < 0)
+        return 1;
+    sd_bus_add_object_vtable(bus, NULL, MGR, NAME ".Manager", mgr, NULL);
+    sd_bus_add_object_vtable(bus, NULL, SESSION, NAME ".Session", ses, NULL);
+    if (sd_bus_request_name(bus, NAME, 0) < 0)
+        return 1;
+    printf("ready\n");
+    fflush(stdout);
+    char line[64];
+    size_t used = 0;
+    for (;;) {
+        while (sd_bus_process(bus, NULL) > 0)
+            ;
+        struct pollfd p[18];
+        int n = 0;
+        p[n++] = (struct pollfd){ sd_bus_get_fd(bus), (short)sd_bus_get_events(bus), 0 };
+        p[n++] = (struct pollfd){ 0, POLLIN, 0 };
+        for (int i = 0; i < ninhib; i++)
+            p[n++] = (struct pollfd){ inhib[i], POLLIN, 0 };
+        if (poll(p, (nfds_t)n, 100) < 0 && errno != EINTR)
+            return 1;
+        /* A closed inhibitor: its write end went away. */
+        for (int i = 0; i < ninhib; i++) {
+            if (p[2 + i].revents & (POLLHUP | POLLIN)) {
+                close(inhib[i]);
+                inhib[i] = -1;
+            }
+        }
+        int k = 0;
+        for (int i = 0; i < ninhib; i++)
+            if (inhib[i] >= 0)
+                inhib[k++] = inhib[i];
+        ninhib = k;
+        if (waiting && !ninhib) {
+            printf("released\n");
+            fflush(stdout);
+            waiting = 0;
+        }
+        if (p[1].revents & (POLLIN | POLLHUP)) {
+            ssize_t r = read(0, line + used, sizeof line - 1 - used);
+            if (r <= 0)
+                break;
+            used += (size_t)r;
+            line[used] = '\0';
+            char *nl;
+            while ((nl = strchr(line, '\n'))) {
+                *nl = '\0';
+                if (!strcmp(line, "sleep")) {
+                    sd_bus_emit_signal(bus, MGR, NAME ".Manager", "PrepareForSleep", "b", 1);
+                    waiting = 1;
+                } else if (!strcmp(line, "wake")) {
+                    sd_bus_emit_signal(bus, MGR, NAME ".Manager", "PrepareForSleep", "b", 0);
+                } else if (!strcmp(line, "lock")) {
+                    sd_bus_emit_signal(bus, SESSION, NAME ".Session", "Lock", "");
+                }
+                used -= (size_t)(nl + 1 - line);
+                memmove(line, nl + 1, used + 1);
+            }
+        }
+    }
+    sd_bus_flush_close_unref(bus);
+    return 0;
+}
