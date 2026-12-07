@@ -768,8 +768,8 @@ static void draw(void)
         attron(A_DIM);
         mvaddnstr(LINES - 1, 1, S.step == S_START
                   ? "Up/Down choose   Enter go   q quit (writes the default)"
-                  : "Up/Down move   Left/Right change   Space toggle   Tab next step   "
-                    "s save   q quit", COLS - 2);
+                  : "Up/Down move  Left/Right change  Tab next  Shift+Tab back  "
+                    "s save  q quit", COLS - 2);
         attroff(A_DIM);
     }
     refresh();
@@ -957,8 +957,9 @@ int main(int argc, char **argv)
                 S.sel = 0;
             }
             break;
-        case KEY_BTAB:
-            if (S.step > S_CHECKS) {
+        case KEY_BTAB: case KEY_BACKSPACE: case 127: case 8:
+            /* Back a step, as far as the first-run question. */
+            if (S.step > first_step()) {
                 S.step--;
                 S.sel = 0;
             }
