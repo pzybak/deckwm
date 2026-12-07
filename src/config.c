@@ -919,19 +919,29 @@ bool config_load_profile(struct config *c, const char *path)
     return ok;
 }
 
-char *config_profile_path(void)
+static char *user_file(const char *name)
 {
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
     char *p = NULL;
     if (xdg && *xdg) {
-        if (asprintf(&p, "%s/deckwm/profile", xdg) < 0)
+        if (asprintf(&p, "%s/deckwm/%s", xdg, name) < 0)
             p = NULL;
     } else if (home && *home) {
-        if (asprintf(&p, "%s/.config/deckwm/profile", home) < 0)
+        if (asprintf(&p, "%s/.config/deckwm/%s", home, name) < 0)
             p = NULL;
     }
     return p;
+}
+
+char *config_profile_path(void)
+{
+    return user_file("profile");
+}
+
+char *config_user_path(void)
+{
+    return user_file("config");
 }
 
 static char *try_path(const char *base, const char *suffix)

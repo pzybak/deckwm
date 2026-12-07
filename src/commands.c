@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 bool cmd_fail(struct cmd_ctx *ctx, const char *fmt, ...)
 {
@@ -86,6 +87,18 @@ static bool c_reload(struct cmd_ctx *ctx, const struct words *w)
 {
     if (!ctx->dry_run)
         wm_reload();
+    return true;
+}
+
+/* `preview FILE`: show another config without making it the config
+ * (deckwm-setup while you choose); `preview off` goes back. */
+static bool c_preview(struct cmd_ctx *ctx, const struct words *w)
+{
+    bool off = !strcmp(w->v[1], "off");
+    if (!off && access(w->v[1], R_OK) != 0)
+        return cmd_fail(ctx, "preview: cannot read %s", w->v[1]);
+    if (!ctx->dry_run)
+        wm_reload_from(off ? wm.config_path : w->v[1], false);
     return true;
 }
 
@@ -772,6 +785,7 @@ const struct cmd_def cmd_table[] = {
     { "exec", 1, -1, c_exec, "exec [--no-startup-id] COMMAND" },
     { "exit", 0, 0, c_exit, "exit" },
     { "reload", 0, 0, c_reload, "reload" },
+    { "preview", 1, 1, c_preview, "preview FILE|off" },
     { "restart", 0, 0, c_restart, "restart" },
     { "screenshot", 1, 1, c_screenshot, "screenshot /path/to/file.ppm" },
     { "kill", 0, 1, c_kill, "kill [window|client]" },

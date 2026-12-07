@@ -27,6 +27,8 @@ unset WAYLAND_DISPLAY
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMPDIR/no-system-bus"
 # No real profile or state. This boot counts as seen, so the boot panel
 # only shows when a test asks for it (or something fails).
+# No first-run wizard unless a test asks for it.
+export DECKWM_NO_SETUP=1
 export XDG_CONFIG_HOME="$TMPDIR/xdg-config"
 export XDG_STATE_HOME="$TMPDIR/xdg-state"
 mkdir -p "$XDG_STATE_HOME/deckwm"

@@ -20,6 +20,7 @@ unit_tests = {
   'lockui' : files('unit/test_lockui.c'),
   'profile' : files('unit/test_profile.c'),
   'bootui' : files('unit/test_bootui.c'),
+  'setup' : files('unit/test_setup.c'),
 }
 
 lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'
@@ -79,12 +80,13 @@ if get_option('integration_tests') and xvfb.found()
     'notify',
     'lock',
     'startup',
+    'setup',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,
       args : [deckwm.full_path(), meson.current_source_dir() / 'integ' / (name + '.sh')],
       depends : [deckwm, deckwm_msg, testclient, notify_test, fake_logind, auth_deckwm,
-                 saver_deckwm],
+                 saver_deckwm, deckwm_setup],
       env : integ_env + ['DECKWM_TEST_SIZE=' + integ_sizes.get(name, '1920x1080')],
       suite : 'integ',
       is_parallel : false,

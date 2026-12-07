@@ -145,6 +145,9 @@ char *config_find(void);
 /* Where :snapshot writes the profile: $XDG_CONFIG_HOME/deckwm/profile or
  * ~/.config/deckwm/profile (whether or not it exists). malloc'd. */
 char *config_profile_path(void);
+/* The user's own config file, $XDG_CONFIG_HOME/deckwm/config or
+ * ~/.config/deckwm/config (whether or not it exists). malloc'd. */
+char *config_user_path(void);
 /* Read a profile file into c, replacing any profile lines the config
  * had. Errors are recorded like the config's. False if it can't be read. */
 bool config_load_profile(struct config *c, const char *path);
