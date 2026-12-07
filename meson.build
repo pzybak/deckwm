@@ -22,6 +22,8 @@ add_project_arguments(
     '-Wstrict-prototypes',
     '-Wmissing-prototypes',
     '-Wno-unused-parameter',
+    # snprintf truncation is how bounded strings are built here on purpose.
+    '-Wno-format-truncation',
   ]),
   language : 'c')
 
@@ -29,6 +31,7 @@ xcb = dependency('xcb')
 xcb_icccm = dependency('xcb-icccm')
 xcb_res = dependency('xcb-res')
 xcb_randr = dependency('xcb-randr')
+sys_deps = [dependency('libpulse'), dependency('threads')]
 gfx_deps = [
   dependency('egl'),
   dependency('glesv2'),
@@ -59,6 +62,7 @@ core_src = files(
   'src/deco.c',
   'src/grid.c',
   'src/procstat.c',
+  'src/status.c',
   'src/theme.c',
   'src/ipc_proto.c',
   'src/json.c',
@@ -81,6 +85,8 @@ wm_src = files(
   'src/output.c',
   'src/query.c',
   'src/restart.c',
+  'src/volume.c',
+  'src/wifi.c',
   'src/spawn.c',
   'src/wm.c',
 )
@@ -93,7 +99,8 @@ core = declare_dependency(link_with : core_lib, include_directories : core_inc,
 
 deckwm = executable('deckwm',
   wm_src + [default_config_c],
-  dependencies : [core, xcb, xcb_icccm, xcb_randr, xcb_res, xcb_xkb, xkbcommon_x11] + gfx_deps,
+  dependencies : [core, xcb, xcb_icccm, xcb_randr, xcb_res, xcb_xkb, xkbcommon_x11]
+    + gfx_deps + sys_deps,
   install : true)
 
 deckwm_msg = executable('deckwm-msg',

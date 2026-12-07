@@ -195,6 +195,9 @@ void query_handle_ipc(uint32_t type, const char *payload, size_t len,
         jw_obj_end(&w);
         break;
     }
+    case IPC_GET_STATUS:
+        status_dump(&w, &wm.status);
+        break;
     case IPC_GET_DIAG:
         jw_obj_begin(&w);
         jw_key(&w, "compositor");

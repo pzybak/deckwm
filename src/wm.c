@@ -10,8 +10,11 @@
 #include "restart.h"
 #include "spawn.h"
 #include "text.h"
+#include "volume.h"
+#include "wifi.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -500,6 +503,30 @@ struct client *wm_client_by_tag(int tag)
         if (c->node == wm.cur && wm_client_tag(c) == tag)
             return c;
     return NULL;
+}
+
+/* Every 2 s: battery, CPU, memory, disk, Wi-Fi, VPN, temperature. */
+static void sample_status(void *data)
+{
+    status_sample(&wm.sampler, &wm.status, loop_now_ms());
+    struct wifi *wf = &wm.status.wifi;
+    if (wf->present && wf->connected) {
+        char ssid[64];
+        if (wifi_ssid(wf->iface, ssid, sizeof ssid))
+            snprintf(wf->ssid, sizeof wf->ssid, "%s", ssid);
+    } else {
+        wf->ssid[0] = '\0';
+    }
+    comp_schedule();
+}
+
+static void volume_changed(void *data, const struct volume_state *s)
+{
+    wm.status.volume_known = s->known;
+    wm.status.volume_percent = s->percent;
+    wm.status.muted = s->muted;
+    wm.status.mic_muted = s->mic_known && s->mic_muted;
+    comp_schedule();
 }
 
 /* Every 2 s, sample CPU, memory and disk for windows on screen. */
@@ -1202,6 +1229,14 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     wm.stats_timer = loop_timer_create(wm.loop, sample_stats, NULL);
     if (wm.stats_timer)
         loop_timer_arm(wm.stats_timer, 500, 2000);
+    /* DECKWM_SYSROOT points the providers at a fake /sys and /proc (tests). */
+    status_sampler_init(&wm.sampler, getenv("DECKWM_SYSROOT"), "/");
+    sample_status(NULL);
+    wm.status_timer = loop_timer_create(wm.loop, sample_status, NULL);
+    if (wm.status_timer)
+        loop_timer_arm(wm.status_timer, 2000, 2000);
+    if (!volume_init(wm.loop, getenv("DECKWM_PULSE_SERVER"), volume_changed, NULL))
+        log_warn("volume: cannot start the sound server connection");
     /* The first output starts in the middle of the grid so every
      * direction is open; others get the nearest free nodes. */
     grid_init(&wm.grid, wm.config->grid_cols, wm.config->grid_rows);
@@ -1278,6 +1313,9 @@ void wm_fini(void)
     ice_fini();
     outputs_fini();
     loop_timer_destroy(wm.stats_timer);
+    loop_timer_destroy(wm.status_timer);
+    volume_fini();
+    wifi_fini();
     theme_free(wm.theme);
     if (wm.grid.nodes.next)
         grid_fini(&wm.grid);
