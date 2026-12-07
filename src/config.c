@@ -716,6 +716,7 @@ static struct config *config_new(void)
     memcpy(c->bar.fields, def, sizeof def);
     c->bar.nfields = (int)(sizeof def / sizeof *def);
     c->bar.seconds = true;
+    c->bar.date = true;
     snprintf(c->compositor_backend, sizeof c->compositor_backend, "auto");
     return c;
 }

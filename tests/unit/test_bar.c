@@ -3,6 +3,7 @@
 #include "test.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 static int measure(void *ctx, const char *s)
 {
@@ -172,6 +173,25 @@ TEST(stacked_side_bar)
     const struct deco_op *clock = find(&d, "00:00"), *secs = find(&d, ":00");
     CHECK(clock && clock->r.y > 1000);
     CHECK(secs && secs != clock && secs->r.y > clock->r.y);
+    deco_free(&d);
+    /* With the date: weekday, then day of month, below the seconds. The
+     * epoch is Thursday the 1st in UTC. */
+    setenv("TZ", "UTC", 1);
+    in.date = true;
+    memset(&d, 0, sizeof d);
+    bar_build(&d, t, &M, BAR_LEFT, (struct rect){ 0, 0, w, 1080 }, &f, &in, measure, NULL,
+              &tx, &ty);
+    clock = find(&d, "00:00");
+    secs = find(&d, ":00");
+    const struct deco_op *wday = find(&d, "THU"), *mday = find(&d, "01");
+    CHECK(find(&d, "THU 01") == NULL);
+    CHECK(clock && secs && wday && mday);
+    CHECK(secs && wday && wday->r.y > secs->r.y);
+    CHECK(wday && mday && mday->r.y > wday->r.y);
+    CHECK(mday && mday->r.y + mday->r.h <= 1080);
+    for (size_t i = 0; i < d.n; i++)
+        if (d.ops[i].type == DOP_TEXT)
+            CHECK(d.ops[i].r.x + d.ops[i].r.w <= w);
     /* Text is centered: "BAT" (30 px) in a 56 px interior starts at 13. */
     const struct deco_op *bat = find(&d, "BAT");
     CHECK(bat && bat->r.x == (56 - 30) / 2);
@@ -184,6 +204,11 @@ TEST(config_directives)
     CHECK_EQ_INT(c->bar.side, BAR_TOP);
     CHECK_EQ_INT(c->bar.nfields, 6);
     CHECK(c->bar.seconds);
+    CHECK(c->bar.date);
+    config_free(c);
+    c = config_load_string("bar date no\n", "t");
+    CHECK(!c->bar.date);
+    CHECK_EQ_INT(c->nerrors, 0);
     config_free(c);
     c = config_load_string("bar position bottom\nbar fields grid cpu clock\nbar seconds no\n"
                            "output HDMI-1 bar left\ntray nm-applet original\nbar fields sparkle\n",

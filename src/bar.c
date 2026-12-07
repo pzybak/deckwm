@@ -433,8 +433,8 @@ void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *
     int bottom = r.y + r.h - gap;
     for (int i = 0; i < f->n; i++) {
         if (f->f[i] == BF_CLOCK) {
-            /* Two lines: hours:minutes bright, then seconds (and the date)
-             * dim, so the clock doesn't widen the bar. */
+            /* Hours:minutes bright, then seconds, weekday and day of month
+             * dim, one per line, so the clock doesn't widen the bar. */
             struct bar_input ci = *in;
             ci.seconds = false;
             bar_field_text(BF_CLOCK, &ci, label, sizeof label, value, sizeof value);
@@ -446,6 +446,13 @@ void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *
                 snprintf(secs, sizeof secs, ":%02d", tm.tm_sec);
             }
             if (*label) {
+                /* "MON 01": the day under the weekday. */
+                char *day = strchr(label, ' ');
+                if (day) {
+                    *day++ = '\0';
+                    bottom -= m->line;
+                    CENTER(day, bottom, t->bar_label);
+                }
                 bottom -= m->line;
                 CENTER(label, bottom, t->bar_label);
             }
