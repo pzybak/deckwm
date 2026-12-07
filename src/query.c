@@ -169,6 +169,28 @@ void query_handle_ipc(uint32_t type, const char *payload, size_t len,
     case IPC_GET_GRID:
         dump_grid(&w);
         break;
+    case IPC_GET_OUTPUTS: {
+        jw_obj_begin(&w);
+        jw_key(&w, "outputs");
+        jw_arr_begin(&w);
+        const struct output *o;
+        list_for_each(o, &wm.outputs, link) {
+            char tmp[16];
+            jw_obj_begin(&w);
+            jw_key(&w, "name"); jw_str(&w, o->name);
+            dump_rect(&w, "rect", o->rect);
+            dump_rect(&w, "workarea", o->workarea);
+            jw_key(&w, "scale"); jw_num(&w, o->scale);
+            jw_key(&w, "primary"); jw_bool(&w, o->primary);
+            jw_key(&w, "focused"); jw_bool(&w, o == wm.focus_out);
+            jw_key(&w, "node");
+            jw_str(&w, o->node ? grid_coords(o->node, tmp, sizeof tmp) : NULL);
+            jw_obj_end(&w);
+        }
+        jw_arr_end(&w);
+        jw_obj_end(&w);
+        break;
+    }
     case IPC_GET_VERSION:
         jw_obj_begin(&w);
         jw_key(&w, "version");

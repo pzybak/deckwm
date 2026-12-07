@@ -30,7 +30,11 @@ struct node {
     bool live;
     uint64_t born;              /* when it last came into existence */
     bool focus_floating;        /* last focus here was a floating window */
+    struct output *output;      /* output showing it, or NULL */
+    struct rect last_area;      /* output rect it was last shown on */
 };
+
+
 
 struct grid {
     struct list nodes;
@@ -68,6 +72,12 @@ size_t grid_live_nodes(const struct grid *g, struct node **out, size_t max);
 
 /* Neighbor coordinates in a direction; false if past the cap. */
 bool grid_step(const struct grid *g, int gx, int gy, enum direction d, int *ox, int *oy);
+
+/* Coordinates of the nearest node (by grid distance from gx, gy) for
+ * which `is_free` says yes. Coordinates with no node pass n == NULL. */
+typedef bool (*grid_free_fn)(const struct node *n);
+bool grid_nearest(const struct grid *g, int gx, int gy, grid_free_fn is_free,
+                  int *ox, int *oy);
 
 /* Change the cap. Nodes outside it are kept (the caller moves their
  * windows) and reported through out-of-bounds checks. */

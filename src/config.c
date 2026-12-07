@@ -390,6 +390,43 @@ static void parse_ice(struct parse_ctx *p, struct words *w)
     }
 }
 
+static struct output_cfg *output_cfg(struct config *c, const char *name)
+{
+    for (size_t i = 0; i < c->noutputs; i++)
+        if (!strcmp(c->outputs[i].name, name))
+            return &c->outputs[i];
+    struct output_cfg *a = realloc(c->outputs, (c->noutputs + 1) * sizeof *a);
+    if (!a)
+        return NULL;
+    c->outputs = a;
+    a[c->noutputs] = (struct output_cfg){ .name = strdup(name) };
+    return &a[c->noutputs++];
+}
+
+/* output NAME scale X */
+static void parse_output(struct parse_ctx *p, struct words *w)
+{
+    if (w->n < 4) {
+        add_error(p, "usage: output NAME scale X");
+        return;
+    }
+    struct output_cfg *o = output_cfg(p->cfg, w->v[1]);
+    if (!o)
+        return;
+    for (int i = 2; i + 1 < w->n; i += 2) {
+        if (!strcmp(w->v[i], "scale")) {
+            char *end;
+            double s = strtod(w->v[i + 1], &end);
+            if (*end || s < 0.5 || s > 4)
+                add_error(p, "output scale must be between 0.5 and 4");
+            else
+                o->scale = s;
+        } else {
+            add_error(p, "output %s: unknown setting %s", w->v[1], w->v[i]);
+        }
+    }
+}
+
 static uint16_t parse_modifier(const char *s)
 {
     uint16_t mods;
@@ -477,6 +514,8 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             add_error(p, "grid.max needs one value like 8x6");
         else
             parse_grid_max(p, w.v[1]);
+    } else if (!strcmp(d, "output")) {
+        parse_output(p, &w);
     } else if (!strcmp(d, "ice")) {
         parse_ice(p, &w);
     } else if (!strcmp(d, "floating_modifier")) {
@@ -662,6 +701,9 @@ void config_free(struct config *c)
         free(c->ice[i].class);
     }
     free(c->ice);
+    for (size_t i = 0; i < c->noutputs; i++)
+        free(c->outputs[i].name);
+    free(c->outputs);
     free(c->theme);
     free(c->path);
     free(c);

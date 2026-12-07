@@ -113,8 +113,21 @@ static bool c_focus(struct cmd_ctx *ctx, const struct words *w)
         return false;
     if (is_dir) {
         struct con *n = tree_neighbor(sel, dir);
-        if (n)
+        if (n && n->client) {
             wm_focus(n->client);
+            return true;
+        }
+        /* At the edge of the node, continue onto the next output. */
+        struct output *o = n ? NULL : output_neighbor(wm.focus_out, dir);
+        if (o && o->node) {
+            struct client *c = wm_node_focus_candidate(o->node);
+            if (c) {
+                wm_focus(c);
+            } else {
+                wm_set_focus_output(o);
+                wm_focus(NULL);
+            }
+        }
         return true;
     }
     if (!strcmp(arg, "parent")) {
@@ -340,11 +353,38 @@ static bool node_target(struct cmd_ctx *ctx, const char *arg, struct node **n)
     return cmd_fail(ctx, "expected left, right, up, down, x,y or a number 1-%d", GRID_SLOTS);
 }
 
+/* `output DIR|next|NAME`: the node shown on that output. */
+static bool output_target(struct cmd_ctx *ctx, const struct words *w, struct node **n)
+{
+    *n = NULL;
+    if (w->n != 3)
+        return cmd_fail(ctx, "usage: %s output left|right|up|down|next|NAME", w->v[0]);
+    if (ctx->dry_run)
+        return true;
+    enum direction dir;
+    struct output *o;
+    if (!strcmp(w->v[2], "next"))
+        o = output_next(wm.focus_out);
+    else if (direction_from_name(w->v[2], &dir))
+        o = output_neighbor(wm.focus_out, dir);
+    else
+        o = output_find(w->v[2]);
+    if (o)
+        *n = o->node;
+    return true;
+}
+
 static bool c_jack(struct cmd_ctx *ctx, const struct words *w)
 {
     struct node *n;
-    if (!node_target(ctx, w->v[1], &n))
+    if (!strcmp(w->v[1], "output")) {
+        if (!output_target(ctx, w, &n))
+            return false;
+    } else if (w->n > 2) {
+        return cmd_fail(ctx, "usage: jack left|right|up|down|x,y|N|output ...");
+    } else if (!node_target(ctx, w->v[1], &n)) {
         return false;
+    }
     if (ctx->dry_run || !n)
         return true;
     wm_show_node(n);
@@ -354,8 +394,14 @@ static bool c_jack(struct cmd_ctx *ctx, const struct words *w)
 static bool c_carry(struct cmd_ctx *ctx, const struct words *w)
 {
     struct node *n;
-    if (!node_target(ctx, w->v[1], &n))
+    if (!strcmp(w->v[1], "output")) {
+        if (!output_target(ctx, w, &n))
+            return false;
+    } else if (w->n > 2) {
+        return cmd_fail(ctx, "usage: carry left|right|up|down|x,y|N|output ...");
+    } else if (!node_target(ctx, w->v[1], &n)) {
         return false;
+    }
     if (ctx->dry_run || !n)
         return true;
     struct client *c = wm.focus;
@@ -474,8 +520,8 @@ const struct cmd_def cmd_table[] = {
     { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
     { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
     { "ice", 1, 1, c_ice, "ice NAME" },
-    { "jack", 1, 1, c_jack, "jack left|right|up|down|x,y|N" },
-    { "carry", 1, 1, c_carry, "carry left|right|up|down|x,y|N" },
+    { "jack", 1, 2, c_jack, "jack left|right|up|down|x,y|N|output DIR|next|NAME" },
+    { "carry", 1, 2, c_carry, "carry left|right|up|down|x,y|N|output DIR|next|NAME" },
     { "name", 0, -1, c_name, "name [NAME]" },
     { "pin", 1, 2, c_pin, "pin N [x,y]" },
     { "unpin", 0, 1, c_unpin, "unpin [N]" },

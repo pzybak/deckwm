@@ -6,6 +6,7 @@
 #include "grid.h"
 #include "list.h"
 #include "loop.h"
+#include "output.h"
 #include "tree.h"
 
 #include <stdbool.h>
@@ -32,7 +33,9 @@ struct wm {
     struct con *focus_con;
 
     struct grid grid;
-    struct node *cur;           /* node shown on the focused output */
+    struct list outputs;
+    struct output *focus_out;   /* output with keyboard focus */
+    struct node *cur;           /* node shown on focus_out */
     struct list scratchpad;     /* hidden scratchpad windows */
 
     struct rect screen_rect;
@@ -66,8 +69,13 @@ void wm_run_autostart(bool restarted);
 void wm_focus(struct client *c);
 void wm_arrange(void);
 struct con *wm_selected_con(void);
-/* Make n the current node and focus its last focused window. */
+/* Make n the current node and focus its last focused window. If another
+ * output already shows n, that output gets focus instead. */
 void wm_show_node(struct node *n);
+/* Switch keyboard focus to an output (updates wm.cur and wm.workarea). */
+void wm_set_focus_output(struct output *o);
+/* Window that should get focus when node n gains it. */
+struct client *wm_node_focus_candidate(struct node *n);
 /* Move a window to another node (tiled windows go next to that node's
  * focused window). Does not change which node is shown. */
 void wm_move_client_to_node(struct client *c, struct node *dst);

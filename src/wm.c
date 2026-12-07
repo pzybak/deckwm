@@ -108,7 +108,7 @@ void wm_refresh_node(struct node *n)
 {
     if (!n)
         return;
-    grid_set_live(&wm.grid, n, n == wm.cur || node_has_windows(n));
+    grid_set_live(&wm.grid, n, n->output || n == wm.cur || node_has_windows(n));
     if (!n->live)
         grid_collect(&wm.grid, n);
     update_desktops();
@@ -240,10 +240,15 @@ static void restack(void)
             if (layer == pass)
                 order[n++] = c->frame ? c->frame : c->win;
         }
-        if (pass == 2 && wm.cur) {
-            list_for_each(c, &wm.cur->floating, float_link)
-                if (!c->fullscreen)
-                    order[n++] = c->frame;
+        if (pass == 2) {
+            struct node *nd;
+            list_for_each(nd, &wm.grid.nodes, link) {
+                if (!nd->output)
+                    continue;
+                list_for_each(c, &nd->floating, float_link)
+                    if (!c->fullscreen)
+                        order[n++] = c->frame;
+            }
             /* ICE panels drop over everything on the node. */
             list_for_each(c, &wm.clients, link)
                 if (c->ice && c->visible)
@@ -266,12 +271,12 @@ void wm_arrange(void)
 {
     struct node *n;
     list_for_each(n, &wm.grid.nodes, link) {
-        bool shown = n == wm.cur;
+        struct output *o = n->output;
+        bool shown = o != NULL;
         if (shown) {
-            tree_layout(n->ws, wm.workarea, wm.screen_rect, &wm.lp);
+            tree_layout(n->ws, o->workarea, o->rect, &wm.lp);
             apply_tiled(n->ws);
         } else {
-            tree_layout(n->ws, wm.workarea, wm.screen_rect, &wm.lp);
             /* Hidden node: nothing of it is visible. */
             struct client *c;
             list_for_each(c, &wm.clients, link)
@@ -281,7 +286,7 @@ void wm_arrange(void)
         struct client *c;
         list_for_each(c, &n->floating, float_link) {
             if (shown) {
-                client_place(c, c->fullscreen ? wm.screen_rect : c->float_rect);
+                client_place(c, c->fullscreen ? o->rect : c->float_rect);
                 client_show(c, true);
             } else {
                 client_show(c, false);
@@ -330,6 +335,9 @@ void wm_focus(struct client *c)
         tree_focus(c->con);
     if (c && c->node)
         c->node->focus_floating = c->floating;
+    /* Focusing a window on another output moves keyboard focus there. */
+    if (c && c->node && c->node->output && c->node->output != wm.focus_out)
+        wm_set_focus_output(c->node->output);
     if (c && c->floating && c->node && !c->scratch) {
         /* Raise within the floating layer. */
         list_remove(&c->float_link);
@@ -361,17 +369,64 @@ void wm_focus(struct client *c)
     client_update_net_wm_state(c);
 }
 
+void wm_set_focus_output(struct output *o)
+{
+    if (!o)
+        return;
+    wm.focus_out = o;
+    if (o->node)
+        wm.cur = o->node;
+    wm.workarea = o->workarea;
+}
+
+/* Floating windows keep their place relative to the output when a node
+ * moves to a different one. */
+static void move_floating_with(struct node *n, struct output *o)
+{
+    struct rect from = n->last_area;
+    n->last_area = o->rect;
+    if (!from.w || (from.x == o->rect.x && from.y == o->rect.y))
+        return;
+    struct client *c;
+    list_for_each(c, &n->floating, float_link) {
+        c->float_rect.x += o->rect.x - from.x;
+        c->float_rect.y += o->rect.y - from.y;
+        if (c->float_rect.x + c->float_rect.w > o->rect.x + o->rect.w)
+            c->float_rect.x = o->rect.x + o->rect.w - c->float_rect.w;
+        if (c->float_rect.y + c->float_rect.h > o->rect.y + o->rect.h)
+            c->float_rect.y = o->rect.y + o->rect.h - c->float_rect.h;
+        if (c->float_rect.x < o->rect.x) c->float_rect.x = o->rect.x;
+        if (c->float_rect.y < o->rect.y) c->float_rect.y = o->rect.y;
+    }
+}
+
 void wm_show_node(struct node *n)
 {
-    if (!n || n == wm.cur)
+    if (!n || n == wm.cur || !wm.focus_out)
         return;
-    struct node *old = wm.cur;
+    char tmp[16];
+    if (n->output) {
+        /* Already on another output: go there. */
+        log_debug("jack in to node %s on output %s", grid_coords(n, tmp, sizeof tmp),
+                  n->output->name);
+        wm_set_focus_output(n->output);
+        wm_arrange();
+        wm_focus(wm_node_focus_candidate(n));
+        return;
+    }
+    struct output *o = wm.focus_out;
+    struct node *old = o->node;
+    if (old)
+        old->output = NULL;
+    n->output = o;
+    o->node = n;
+    move_floating_with(n, o);
     wm.cur = n;
     wm.focus_con = NULL;
-    char tmp[16];
     log_debug("jack in to node %s", grid_coords(n, tmp, sizeof tmp));
     wm_refresh_node(n);
-    wm_refresh_node(old);   /* may free it */
+    if (old)
+        wm_refresh_node(old);   /* may free it */
     wm_arrange();
     /* An open, focused ICE panel travels with you and keeps focus. */
     if (wm.focus && wm.focus->ice && wm.focus->visible)
@@ -380,17 +435,22 @@ void wm_show_node(struct node *n)
         wm_focus(wm_next_focus_candidate());
 }
 
-struct client *wm_next_focus_candidate(void)
+struct client *wm_node_focus_candidate(struct node *n)
 {
-    if (!wm.cur)
+    if (!n)
         return NULL;
     /* Go back to whichever layer had focus here last. */
-    struct con *leaf = con_focused_leaf(wm.cur->ws);
-    struct client *top = list_empty(&wm.cur->floating) ? NULL
-        : container_of(wm.cur->floating.prev, struct client, float_link);
-    if (top && (wm.cur->focus_floating || !leaf || !leaf->client))
+    struct con *leaf = con_focused_leaf(n->ws);
+    struct client *top = list_empty(&n->floating) ? NULL
+        : container_of(n->floating.prev, struct client, float_link);
+    if (top && (n->focus_floating || !leaf || !leaf->client))
         return top;
     return leaf ? leaf->client : top;
+}
+
+struct client *wm_next_focus_candidate(void)
+{
+    return wm_node_focus_candidate(wm.cur);
 }
 
 void wm_client_forget(struct client *c)
@@ -420,35 +480,73 @@ void wm_client_list_changed(void)
     free(wins);
 }
 
+/* Read a dock's struts as 12 values (left, right, top, bottom, then the
+ * start/end ranges). Plain _NET_WM_STRUT covers the whole edge. */
+static bool read_strut(xcb_window_t win, uint32_t s[12])
+{
+    xcb_get_property_reply_t *r = xcb_get_property_reply(wm.conn,
+        xcb_get_property(wm.conn, 0, win, atoms._NET_WM_STRUT_PARTIAL,
+                         XCB_ATOM_CARDINAL, 0, 12), NULL);
+    if (r && xcb_get_property_value_length(r) >= 48) {
+        memcpy(s, xcb_get_property_value(r), 48);
+        free(r);
+        return true;
+    }
+    free(r);
+    r = xcb_get_property_reply(wm.conn,
+        xcb_get_property(wm.conn, 0, win, atoms._NET_WM_STRUT, XCB_ATOM_CARDINAL, 0, 4), NULL);
+    bool ok = r && xcb_get_property_value_length(r) >= 16;
+    if (ok) {
+        uint32_t *v = xcb_get_property_value(r);
+        uint32_t W = wm.screen->width_in_pixels, H = wm.screen->height_in_pixels;
+        uint32_t full[12] = { v[0], v[1], v[2], v[3], 0, H - 1, 0, H - 1, 0, W - 1, 0, W - 1 };
+        memcpy(s, full, sizeof full);
+    }
+    free(r);
+    return ok;
+}
+
+static bool ranges_overlap(int a0, int a1, int b0, int b1)
+{
+    return a0 <= b1 && b0 <= a1;
+}
+
+/* Struts are measured from the root window's edges (EWMH). Each output
+ * loses the part of a strut that reaches into it, limited to outputs the
+ * strut's start/end range touches. */
 void wm_update_struts(void)
 {
-    int left = 0, right = 0, top = 0, bottom = 0;
-    struct client *c;
-    list_for_each(c, &wm.clients, link) {
-        if (c->type != WTYPE_DOCK)
-            continue;
-        xcb_get_property_reply_t *r = xcb_get_property_reply(wm.conn,
-            xcb_get_property(wm.conn, 0, c->win, atoms._NET_WM_STRUT_PARTIAL,
-                             XCB_ATOM_CARDINAL, 0, 12), NULL);
-        if (!r || xcb_get_property_value_length(r) < 16) {
-            free(r);
-            r = xcb_get_property_reply(wm.conn,
-                xcb_get_property(wm.conn, 0, c->win, atoms._NET_WM_STRUT,
-                                 XCB_ATOM_CARDINAL, 0, 4), NULL);
+    int W = wm.screen->width_in_pixels, H = wm.screen->height_in_pixels;
+    struct output *o;
+    list_for_each(o, &wm.outputs, link) {
+        struct rect r = o->rect;
+        int left = 0, right = 0, top = 0, bottom = 0;
+        struct client *c;
+        list_for_each(c, &wm.clients, link) {
+            uint32_t s[12];
+            if (c->type != WTYPE_DOCK || !c->visible || !read_strut(c->win, s))
+                continue;
+            int v;
+            if (s[0] && ranges_overlap((int)s[4], (int)s[5], r.y, r.y + r.h - 1) &&
+                (v = (int)s[0] - r.x) > left)
+                left = v;
+            if (s[1] && ranges_overlap((int)s[6], (int)s[7], r.y, r.y + r.h - 1) &&
+                (v = (int)s[1] - (W - (r.x + r.w))) > right)
+                right = v;
+            if (s[2] && ranges_overlap((int)s[8], (int)s[9], r.x, r.x + r.w - 1) &&
+                (v = (int)s[2] - r.y) > top)
+                top = v;
+            if (s[3] && ranges_overlap((int)s[10], (int)s[11], r.x, r.x + r.w - 1) &&
+                (v = (int)s[3] - (H - (r.y + r.h))) > bottom)
+                bottom = v;
         }
-        if (r && xcb_get_property_value_length(r) >= 16) {
-            uint32_t *s = xcb_get_property_value(r);
-            if ((int)s[0] > left) left = (int)s[0];
-            if ((int)s[1] > right) right = (int)s[1];
-            if ((int)s[2] > top) top = (int)s[2];
-            if ((int)s[3] > bottom) bottom = (int)s[3];
-        }
-        free(r);
+        o->workarea = (struct rect){ r.x + left, r.y + top, r.w - left - right,
+                                     r.h - top - bottom };
+        if (o->workarea.w < 100 || o->workarea.h < 100)
+            o->workarea = r; /* ignore absurd docks */
     }
-    struct rect s = wm.screen_rect;
-    wm.workarea = (struct rect){ s.x + left, s.y + top, s.w - left - right, s.h - top - bottom };
-    if (wm.workarea.w < 100 || wm.workarea.h < 100)
-        wm.workarea = s; /* ignore absurd struts */
+    if (wm.focus_out)
+        wm.workarea = wm.focus_out->workarea;
     uint32_t wa[4] = { (uint32_t)wm.workarea.x, (uint32_t)wm.workarea.y,
                        (uint32_t)wm.workarea.w, (uint32_t)wm.workarea.h };
     xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root, atoms._NET_WORKAREA,
@@ -677,8 +775,17 @@ static void handle_event(xcb_generic_event_t *ev)
         keys_handle_xkb_event(ev, wm.config);
         return;
     }
+    if (outputs_handle_event(ev))
+        return;
     switch (type) {
     case 0: log_x_error((xcb_generic_error_t *)ev); break;
+    case XCB_CONFIGURE_NOTIFY:
+        /* The root changed size (e.g. xrandr --fb): outputs moved. */
+        if (((xcb_configure_notify_event_t *)ev)->window == wm.root) {
+            outputs_update();
+            wm_arrange();
+        }
+        break;
     case XCB_KEY_PRESS: on_key((void *)ev, false); break;
     case XCB_KEY_RELEASE: on_key((void *)ev, true); break;
     case XCB_BUTTON_PRESS: on_button_press((void *)ev); break;
@@ -928,9 +1035,10 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     wm.config = wm_load_config(config_path);
     if (!wm.config)
         return -1;
-    /* Start in the middle of the grid so every direction is open. */
+    /* The first output starts in the middle of the grid so every
+     * direction is open; others get the nearest free nodes. */
     grid_init(&wm.grid, wm.config->grid_cols, wm.config->grid_rows);
-    wm.cur = grid_ensure(&wm.grid, (wm.grid.cols - 1) / 2, (wm.grid.rows - 1) / 2);
+    outputs_init();
     apply_config();
     ice_sync_config(wm.config);
 
@@ -988,6 +1096,7 @@ void wm_fini(void)
     }
     keys_fini();
     ice_fini();
+    outputs_fini();
     if (wm.grid.nodes.next)
         grid_fini(&wm.grid);
     config_free(wm.config);

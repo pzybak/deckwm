@@ -17,14 +17,17 @@ endforeach
 
 testclient = executable('deckwm-testclient',
   meson.project_source_root() / 'tools/testclient.c',
-  dependencies : [xcb, xcb_icccm])
+  dependencies : [xcb, xcb_icccm, xcb_randr])
 
 xvfb = find_program('Xvfb', required : false)
 if get_option('integration_tests') and xvfb.found()
   integ_runner = find_program('integ/run.sh')
-  integ_env = environment()
-  integ_env.set('DECKWM_TESTCLIENT', testclient.full_path())
-  integ_env.set('DECKWM_MSG', deckwm_msg.full_path())
+  integ_env = [
+    'DECKWM_TESTCLIENT=' + testclient.full_path(),
+    'DECKWM_MSG=' + deckwm_msg.full_path(),
+  ]
+  # Screen sizes for tests that need something other than 1920x1080.
+  integ_sizes = { 'outputs' : '2880x1080' }
   integ_tests = [
     'start_stop',
     'another_wm',
@@ -37,12 +40,13 @@ if get_option('integration_tests') and xvfb.found()
     'grid',
     'floating',
     'restart',
+    'outputs',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,
       args : [deckwm.full_path(), meson.current_source_dir() / 'integ' / (name + '.sh')],
       depends : [deckwm, deckwm_msg, testclient],
-      env : integ_env,
+      env : integ_env + ['DECKWM_TEST_SIZE=' + integ_sizes.get(name, '1920x1080')],
       suite : 'integ',
       is_parallel : false,
       timeout : 60)

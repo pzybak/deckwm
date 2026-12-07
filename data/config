@@ -59,6 +59,14 @@ bindsym $mod+Ctrl+8 pin 8
 bindsym $mod+Ctrl+9 pin 9
 bindsym $mod+Ctrl+0 unpin
 
+# More than one monitor: every monitor shows its own node of the same grid.
+# $mod+o jumps to the next monitor, $mod+Shift+o takes the window along.
+# Focus with hjkl also crosses onto the next monitor at a node's edge.
+bindsym $mod+o jack output next
+bindsym $mod+Shift+o carry output next
+# Per-monitor UI scale (normally worked out from the monitor's size):
+#   output eDP-1 scale 1.5
+
 # Windows inside a node: focus with hjkl, move with Shift+hjkl.
 bindsym $mod+h focus left
 bindsym $mod+j focus down

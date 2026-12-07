@@ -172,6 +172,31 @@ bool grid_step(const struct grid *g, int gx, int gy, enum direction d, int *ox, 
     return true;
 }
 
+bool grid_nearest(const struct grid *g, int gx, int gy, grid_free_fn is_free,
+                  int *ox, int *oy)
+{
+    int maxd = g->cols + g->rows;
+    for (int d = 0; d <= maxd; d++) {
+        /* Walk the ring at distance d; prefer right, then down, then
+         * left, then up, so results are stable. */
+        for (int dy = -d; dy <= d; dy++) {
+            int rem = d - (dy < 0 ? -dy : dy);
+            int dxs[2] = { rem, -rem };
+            for (int k = 0; k < (rem ? 2 : 1); k++) {
+                int x = gx + dxs[k], y = gy + dy;
+                if (!grid_in_bounds(g, x, y))
+                    continue;
+                if (is_free(grid_find(g, x, y))) {
+                    *ox = x;
+                    *oy = y;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void grid_resize(struct grid *g, int cols, int rows)
 {
     g->cols = cols;

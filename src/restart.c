@@ -96,6 +96,19 @@ static void write_state(struct buf *out)
     jw_key(&w, "current"); jw_arr_begin(&w);
     jw_int(&w, wm.cur->gx); jw_int(&w, wm.cur->gy); jw_arr_end(&w);
     jw_key(&w, "focus"); jw_int(&w, wm.focus ? wm.focus->win : 0);
+    jw_key(&w, "outputs");
+    jw_arr_begin(&w);
+    const struct output *o;
+    list_for_each(o, &wm.outputs, link) {
+        if (!o->node)
+            continue;
+        jw_obj_begin(&w);
+        jw_key(&w, "name"); jw_str(&w, o->name);
+        jw_key(&w, "x"); jw_int(&w, o->node->gx);
+        jw_key(&w, "y"); jw_int(&w, o->node->gy);
+        jw_obj_end(&w);
+    }
+    jw_arr_end(&w);
     jw_key(&w, "nodes");
     jw_arr_begin(&w);
     const struct node *n;
@@ -366,11 +379,31 @@ bool restart_load(int fd)
         });
     }
     wm.grid.clock = (uint64_t)json_int(json_get(rs.doc, "clock"), 0);
+    /* Put each output back on the node it showed, matched by name. */
+    const struct json *outs = json_get(rs.doc, "outputs");
+    for (size_t k = 0; outs && k < outs->len; k++) {
+        const struct json *oj = outs->items[k];
+        struct output *o = output_find(json_str(json_get(oj, "name"), ""));
+        struct node *nd = grid_find(&wm.grid, (int)json_int(json_get(oj, "x"), -1),
+                                    (int)json_int(json_get(oj, "y"), -1));
+        if (!o || !nd)
+            continue;
+        if (o->node)
+            o->node->output = NULL;
+        if (nd->output)
+            nd->output->node = NULL;
+        o->node = nd;
+        nd->output = o;
+        nd->last_area = o->rect;
+    }
+    struct output *o;
+    list_for_each(o, &wm.outputs, link)
+        output_assign_free_node(o);
     const struct json *cur = json_get(rs.doc, "current");
     struct node *c = grid_find(&wm.grid, (int)json_int(json_at(cur, 0), -1),
                                (int)json_int(json_at(cur, 1), -1));
-    if (c)
-        wm.cur = c;
+    if (c && c->output)
+        wm_set_focus_output(c->output);
     rs.focus = (uint32_t)json_int(json_get(rs.doc, "focus"), 0);
     log_info("restart: restored %zu nodes", nodes ? nodes->len : 0);
     return true;

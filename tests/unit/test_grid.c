@@ -1,6 +1,8 @@
 #include "grid.h"
 #include "test.h"
 
+#include <stdlib.h>
+
 static struct grid g;
 
 static struct node *live(int x, int y)
@@ -175,6 +177,30 @@ TEST(cap_edges)
     CHECK(!grid_in_bounds(&g, 4, 0));
 }
 
+static bool free_if_not_live(const struct node *n)
+{
+    return !n || !n->live;
+}
+
+TEST(nearest_free_node)
+{
+    reset();
+    live(3, 2);
+    int x, y;
+    CHECK(grid_nearest(&g, 3, 2, free_if_not_live, &x, &y));
+    CHECK(abs(x - 3) + abs(y - 2) == 1);
+    /* Fill the whole grid except one far corner. */
+    reset();
+    for (int yy = 0; yy < 6; yy++)
+        for (int xx = 0; xx < 8; xx++)
+            if (xx != 7 || yy != 5)
+                live(xx, yy);
+    CHECK(grid_nearest(&g, 0, 0, free_if_not_live, &x, &y));
+    CHECK(x == 7 && y == 5);
+    live(7, 5);
+    CHECK(!grid_nearest(&g, 0, 0, free_if_not_live, &x, &y));
+}
+
 TEST(live_order_and_coords)
 {
     reset();
@@ -204,6 +230,7 @@ int main(void)
     RUN(unpin_live_node_keeps_number);
     RUN(collect_and_names);
     RUN(cap_edges);
+    RUN(nearest_free_node);
     RUN(live_order_and_coords);
     grid_fini(&g);
     return test_summary();

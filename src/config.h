@@ -51,8 +51,17 @@ struct ice_def {
     enum ice_position pos;
 };
 
+/* Per-output settings: `output NAME scale 1.5`. */
+struct output_cfg {
+    char *name;
+    double scale;           /* 0 = from the monitor's physical size */
+};
+
 struct config {
     char *path;             /* main file, NULL for the built-in default */
+
+    struct output_cfg *outputs;
+    size_t noutputs;
 
     struct ice_def *ice;
     size_t nice;

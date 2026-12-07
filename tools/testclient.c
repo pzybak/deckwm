@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <xcb/randr.h>
 #include <xcb/xcb.h>
 #include <xcb/xcb_icccm.h>
 
@@ -71,6 +72,40 @@ static int send_message(int argc, char **argv)
     } else if (!strcmp(argv[0], "close")) {
         ev.type = atom("_NET_CLOSE_WINDOW");
         ev.data.data32[1] = 2;
+    } else if (!strcmp(argv[0], "monitor-add") && argc == 4) {
+        /* monitor-add NAME WxH+X+Y MMWxMMH: a RandR 1.5 monitor, like
+         * `xrandr --setmonitor NAME W/MMWxH/MMH+X+Y none`. */
+        int w, h, x, y, mw, mh;
+        if (sscanf(argv[2], "%dx%d+%d+%d", &w, &h, &x, &y) != 4 ||
+            sscanf(argv[3], "%dx%d", &mw, &mh) != 2)
+            usage();
+        xcb_randr_monitor_info_t *mi = calloc(1, sizeof *mi);
+        mi->name = atom(argv[1]);
+        mi->primary = 0;
+        mi->automatic = 0;
+        mi->nOutput = 0;
+        mi->x = (int16_t)x;
+        mi->y = (int16_t)y;
+        mi->width = (uint16_t)w;
+        mi->height = (uint16_t)h;
+        mi->width_in_millimeters = (uint32_t)mw;
+        mi->height_in_millimeters = (uint32_t)mh;
+        xcb_generic_error_t *err = xcb_request_check(conn,
+            xcb_randr_set_monitor_checked(conn, scr->root, mi));
+        free(mi);
+        if (err) {
+            fprintf(stderr, "testclient: SetMonitor failed: %u\n", err->error_code);
+            return 1;
+        }
+        return 0;
+    } else if (!strcmp(argv[0], "monitor-del") && argc == 2) {
+        xcb_generic_error_t *err = xcb_request_check(conn,
+            xcb_randr_delete_monitor_checked(conn, scr->root, atom(argv[1])));
+        if (err) {
+            fprintf(stderr, "testclient: DeleteMonitor failed: %u\n", err->error_code);
+            return 1;
+        }
+        return 0;
     } else {
         usage();
     }
@@ -98,6 +133,9 @@ int main(int argc, char **argv)
     bool bypass = false;
     int strut[4] = { 0 };
     bool has_strut = false;
+    int partial[12] = { 0 };
+    bool has_partial = false;
+    int px = 10, py = 10;
     int unmap_after = 0, exit_after = 0;
 
     for (int i = 1; i < argc; i++) {
@@ -116,6 +154,19 @@ int main(int argc, char **argv)
             if (sscanf(v, "%d,%d,%d,%d", &strut[0], &strut[1], &strut[2], &strut[3]) != 4)
                 usage();
             has_strut = true;
+        }
+        else if (!strcmp(a, "--strut-partial")) {
+            NEEDARG();
+            if (sscanf(v, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &partial[0], &partial[1],
+                       &partial[2], &partial[3], &partial[4], &partial[5], &partial[6],
+                       &partial[7], &partial[8], &partial[9], &partial[10], &partial[11]) != 12)
+                usage();
+            has_partial = true;
+        }
+        else if (!strcmp(a, "--pos")) {
+            NEEDARG();
+            if (sscanf(v, "%d,%d", &px, &py) != 2)
+                usage();
         }
         else if (!strcmp(a, "--unmap-after")) { NEEDARG(); unmap_after = atoi(v); }
         else if (!strcmp(a, "--exit-after")) { NEEDARG(); exit_after = atoi(v); }
@@ -138,7 +189,7 @@ int main(int argc, char **argv)
     uint32_t vals[] = { scr->black_pixel,
                         XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_EXPOSURE |
                         XCB_EVENT_MASK_FOCUS_CHANGE };
-    xcb_create_window(conn, XCB_COPY_FROM_PARENT, win, scr->root, 10, 10,
+    xcb_create_window(conn, XCB_COPY_FROM_PARENT, win, scr->root, (int16_t)px, (int16_t)py,
                       (uint16_t)w, (uint16_t)h, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
                       scr->root_visual, XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, vals);
 
@@ -203,6 +254,13 @@ int main(int argc, char **argv)
                            (uint32_t)strut[2], (uint32_t)strut[3] };
         xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win, atom("_NET_WM_STRUT"),
                             XCB_ATOM_CARDINAL, 32, 4, s);
+    }
+    if (has_partial) {
+        uint32_t s[12];
+        for (int i = 0; i < 12; i++)
+            s[i] = (uint32_t)partial[i];
+        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
+                            atom("_NET_WM_STRUT_PARTIAL"), XCB_ATOM_CARDINAL, 32, 12, s);
     }
     if (bypass) {
         uint32_t one = 1;
