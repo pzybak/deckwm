@@ -27,8 +27,19 @@ after Neuromancer-era cyberpunk. Target: ThinkPad T490 (Intel UHD 620,
   nl80211 SSID, real tray apps and real frame times are untested until the
   T490 (Task 24).
 
-## Status (as of commit ff16b3e)
-Tasks 1-22 done, approved and committed; 43 test suites pass in both builds.
+## Status (as of commit 4bd5f31)
+Tasks 1-23 done, approved and committed; 45 test suites pass in both builds.
+- Task 23 approved: deckwm-setup (src/setup.c, ncursesw; core cfgedit.c
+  edits lines in place, distro.c reads os-release for install commands).
+  Steps: start (first run only) / checks / keys / look / bar / laptop /
+  review. Only changed lines rewritten, config.bak kept, new keys appended
+  under "# Added by deckwm-setup", `set` lines after other sets. Live
+  preview through the new `preview FILE|off` command (wm_reload_from, no
+  exec_always). At a login with no user config (and no -c, no
+  DECKWM_NO_SETUP) deckwm runs `deckwm-terminal -e deckwm-setup
+  --first-run`; default/quit/terminal closed all write the default config.
+  run.sh sets DECKWM_NO_SETUP=1; tests/integ/setup.sh drives it in xterm.
+  Shots: `make-shots.sh setup`.
 - Task 22 approved: startup profile (core profile.c parse/write; WM
   startup.c), `:snapshot`, boot panel + `:diag` (core bootui.c; WM boot.c),
   log ring in log.c (log_count/log_recent).
@@ -104,7 +115,8 @@ Tasks 1-22 done, approved and committed; 43 test suites pass in both builds.
 ## Code map
 - X-free core (libdeckwm-core, unit tested): bar, buf, config, console,
   deco, desktop, fx, grid, ipc_proto, json, lockui, log, loop, map, notify,
-  bootui, osd, procstat, profile, raster, status, text, theme, tree, words.
+  bootui, cfgedit, distro, osd, procstat, profile, raster, status, text,
+  theme, tree, words. Tools: deckwm-msg (msg.c), deckwm-setup (setup.c).
 - WM: atoms, boot, client, commands, comp, deck, floating (scratchpad, ICE),
   gridmap, ipc, keys, laptop, lock, main, notifyd, output, query, restart,
   spawn, startup, tray, volume, wifi, wm. Lock helpers: lockhelper, auth_deckwm,
