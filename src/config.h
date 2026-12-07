@@ -93,6 +93,9 @@ struct config {
     double font_size;           /* points; default 9 */
     bool compositor;            /* default yes */
     char compositor_backend[8]; /* auto, pixmap or copy */
+    bool effects;               /* scanlines/glow/vignette and motion; default yes */
+    int effects_battery;        /* switch effects off below this %, 0 = never; default 20 */
+    int animation_ms;           /* node switches and ICE panels; 0 = none; default 150 */
 
     struct config_var *vars;
     size_t nvars;

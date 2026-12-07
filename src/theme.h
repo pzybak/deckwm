@@ -69,7 +69,7 @@ struct theme {
     double alert_mem_mb;
     double alert_io_kbs;
 
-    /* Task 16 effects; parsed now so themes are complete. */
+    /* Effect strengths, 0-10 (1 = reference); see fx_params_for(). */
     double scanlines, glow, vignette;
 };
 

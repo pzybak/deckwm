@@ -539,7 +539,22 @@ static bool c_ice(struct cmd_ctx *ctx, const struct words *w)
     return true;
 }
 
+static bool c_effects(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *arg = w->n > 1 ? w->v[1] : "toggle";
+    int mode = !strcmp(arg, "toggle") ? -1 : !strcmp(arg, "on") ? 1 : !strcmp(arg, "off") ? 0
+             : -2;
+    if (mode == -2)
+        return cmd_fail(ctx, "effects takes toggle, on or off");
+    if (ctx->dry_run)
+        return true;
+    if (!comp_effects_set(mode))
+        return cmd_fail(ctx, "effects need deckwm's compositor, which is not running");
+    return true;
+}
+
 const struct cmd_def cmd_table[] = {
+    { "effects", 0, 1, c_effects, "effects [toggle|on|off]" },
     { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
     { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
     { "ice", 1, 1, c_ice, "ice NAME" },

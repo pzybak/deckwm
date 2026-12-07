@@ -1,14 +1,24 @@
 #!/bin/sh
-# Build deckwm and save PNG screenshots of every theme to docs/screenshots.
+# Build deckwm and save PNG screenshots to docs/screenshots.
+#   make-shots.sh       every theme (tools/theme-shots.sh)
+#   make-shots.sh fx    effects and slides (tools/fx-shots.sh), plus 1:1
+#                       crops so scanlines can be judged without scaling
 set -e
 cd "$(dirname "$0")/.."
 meson compile -C build >/dev/null
 cc -O2 -o /tmp/ppm2png tools/ppm2png.c $(pkg-config --cflags --libs libpng)
 rm -rf /tmp/shots
+script=tools/theme-shots.sh
+[ "${1:-}" = fx ] && script=tools/fx-shots.sh
 SHOTS_OUT=/tmp/shots DECKWM_TESTCLIENT=build/tests/deckwm-testclient \
-    DECKWM_MSG=build/deckwm-msg sh tests/integ/run.sh build/deckwm tools/theme-shots.sh
+    DECKWM_MSG=build/deckwm-msg sh tests/integ/run.sh build/deckwm "$script"
 mkdir -p docs/screenshots
 for f in /tmp/shots/*.ppm; do
-    /tmp/ppm2png "$f" "docs/screenshots/$(basename "$f" .ppm).png"
+    b=$(basename "$f" .ppm)
+    /tmp/ppm2png "$f" "docs/screenshots/$b.png"
+    case $b in
+        *-fx-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 0 0 960 540 ;;
+    esac
 done
+[ -f /tmp/shots/frame-times.txt ] && cp /tmp/shots/frame-times.txt docs/screenshots/
 ls -la docs/screenshots

@@ -9,6 +9,8 @@ cmd() { $DECKWM_MSG -q "$@" || fail "command failed: $*"; }
 
 start_wm
 expect_eq "$(d active)" true "compositor running"
+# Exact colors below; effects are tested in effects.sh.
+cmd effects off
 expect_eq "$(d backend)" copy "copy backend under Xvfb (no DRI3)"
 d renderer | grep -qi llvmpipe || fail "renderer: $(d renderer)"
 

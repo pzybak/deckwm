@@ -2,6 +2,7 @@
 #include "atoms.h"
 #include "config.h"
 #include "deco.h"
+#include "fx.h"
 #include "json.h"
 #include "text.h"
 #include "tray.h"
@@ -40,6 +41,21 @@ struct cwin {
     bool full_dirty;            /* copy path: re-read everything */
     bool has_dirty;
     struct rect dirty;          /* copy path: damaged area, window coords */
+    /* Sliding in or out (ICE panels). The window is already at its final
+     * place, or already unmapped; only the drawing moves. Sliding out
+     * keeps the texture after the unmap until the slide ends. */
+    struct {
+        bool active, out, fade;
+        int dx, dy;             /* offset when fully out */
+        struct rect clip;       /* drawn only inside this */
+        double start;
+    } slide;
+};
+
+/* An offscreen render target. */
+struct fbo {
+    GLuint fb, tex;
+    int w, h;
 };
 
 static struct {
@@ -73,7 +89,35 @@ static struct {
     PFNEGLCREATEIMAGEKHRPROC create_image;
     PFNEGLDESTROYIMAGEKHRPROC destroy_image;
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_target;
-} comp;
+    GLint u_tex_shift, u_solid_shift;
+
+    /* Effects. */
+    struct fx_policy policy;
+    bool fx_drawn;              /* the last frame went through the post pass */
+    bool fbo_failed;            /* screen too big for a texture: no effects */
+    struct fbo scene, glow_a, glow_b, snap;
+    GLuint prog_copy, prog_down, prog_blur, prog_final;
+    GLint u_copy_dst, u_copy_src;
+    GLint u_down_dst, u_down_src, u_down_texel;
+    GLint u_blur_dst, u_blur_src, u_blur_dir;
+    GLint u_fin_dst, u_fin_src, u_fin_scene, u_fin_glowtex, u_fin_glow, u_fin_scan_dark,
+          u_fin_scan_period, u_fin_vignette, u_fin_area;
+    /* Drawing state for slides: everything drawn is moved by shift and
+     * faded by alpha. */
+    float shift_x, shift_y, alpha;
+    /* Node switch: the output's work area slides from the old node's
+     * picture (snap) to the live new one. */
+    struct {
+        bool active;
+        struct output *out;
+        struct rect area;
+        int dx, dy;
+        double start;
+    } tr;
+    struct loop_timer *anim_timer;
+    double hold;                /* tests: freeze animations at this progress, <0 = off */
+    bool sync_timing;           /* DECKWM_FRAME_TIMING: glFinish so times include the GPU */
+} comp = { .alpha = 1.0f, .hold = -1 };
 
 static void render(void);
 
@@ -94,13 +138,15 @@ void comp_schedule(void)
 
 /* ---------- GL ---------- */
 
+/* `shift` moves everything drawn, for slides (node switches, ICE). */
 static const char *vs_src =
     "attribute vec2 pos;\n"
     "uniform vec2 screen;\n"
     "uniform vec4 rect;\n"
+    "uniform vec2 shift;\n"
     "varying vec2 v_uv;\n"
     "void main() {\n"
-    "  vec2 p = rect.xy + pos * rect.zw;\n"
+    "  vec2 p = rect.xy + pos * rect.zw + shift;\n"
     "  gl_Position = vec4(p.x / screen.x * 2.0 - 1.0, 1.0 - p.y / screen.y * 2.0, 0.0, 1.0);\n"
     "  v_uv = pos;\n"
     "}\n";
@@ -139,10 +185,102 @@ static const char *vs_text_src =
     "attribute vec2 pos;\n"
     "attribute vec2 uv;\n"
     "uniform vec2 screen;\n"
+    "uniform vec2 shift;\n"
     "varying vec2 v_uv;\n"
     "void main() {\n"
-    "  gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, 1.0 - pos.y / screen.y * 2.0, 0.0, 1.0);\n"
+    "  vec2 p = pos + shift;\n"
+    "  gl_Position = vec4(p.x / screen.x * 2.0 - 1.0, 1.0 - p.y / screen.y * 2.0, 0.0, 1.0);\n"
     "  v_uv = uv;\n"
+    "}\n";
+
+/* ---------- post-processing ----------
+ *
+ * With effects on, the scene is drawn into a texture, then:
+ *   glow      quarter-size copy, blurred both ways, added back (bloom)
+ *   final     scene + glow, scanlines and vignette, one quad per output
+ * Nothing moves or flickers, so an idle screen costs nothing.
+ */
+static const char *vs_post_src =
+    "attribute vec2 pos;\n"
+    "uniform vec4 dst;\n"   /* clip space: x0, y0, x1, y1 */
+    "uniform vec4 src;\n"   /* texture: u0, v0, u1, v1 */
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  gl_Position = vec4(mix(dst.xy, dst.zw, pos), 0.0, 1.0);\n"
+    "  v_uv = mix(src.xy, src.zw, pos);\n"
+    "}\n";
+
+static const char *fs_copy_src =
+    "precision mediump float;\n"
+    "uniform sampler2D tex;\n"
+    "varying vec2 v_uv;\n"
+    "void main() { gl_FragColor = texture2D(tex, v_uv); }\n";
+
+/* 4x4 box down to a quarter: four bilinear taps, each averaging 2x2. */
+static const char *fs_down_src =
+    "precision mediump float;\n"
+    "uniform sampler2D tex;\n"
+    "uniform vec2 texel;\n"
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  vec4 c = texture2D(tex, v_uv + texel * vec2(-1.0, -1.0));\n"
+    "  c += texture2D(tex, v_uv + texel * vec2(1.0, -1.0));\n"
+    "  c += texture2D(tex, v_uv + texel * vec2(-1.0, 1.0));\n"
+    "  c += texture2D(tex, v_uv + texel * vec2(1.0, 1.0));\n"
+    "  gl_FragColor = c * 0.25;\n"
+    "}\n";
+
+/* 9-tap Gaussian in 5 bilinear taps along `dir` (one texel, one axis). */
+static const char *fs_blur_src =
+    "precision mediump float;\n"
+    "uniform sampler2D tex;\n"
+    "uniform vec2 dir;\n"
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  vec4 c = texture2D(tex, v_uv) * 0.2270270;\n"
+    "  c += texture2D(tex, v_uv + dir * 1.3846154) * 0.3162162;\n"
+    "  c += texture2D(tex, v_uv - dir * 1.3846154) * 0.3162162;\n"
+    "  c += texture2D(tex, v_uv + dir * 3.2307692) * 0.0702703;\n"
+    "  c += texture2D(tex, v_uv - dir * 3.2307692) * 0.0702703;\n"
+    "  gl_FragColor = c;\n"
+    "}\n";
+
+/* Screen coordinates need more than mediump's 10 bits for the scanline
+ * rows to stay exact at 1080 lines and up. */
+static const char *fs_final_src =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "uniform sampler2D scene;\n"
+    "uniform sampler2D glowtex;\n"
+    "uniform float glow;\n"
+    "uniform float scan_dark;\n"
+    "uniform float scan_period;\n"
+    "uniform float vignette;\n"
+    "uniform vec4 area;\n"  /* output in window coordinates: x, y (bottom), w, h */
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  vec3 c = texture2D(scene, v_uv).rgb;\n"
+    /* Light only spills where the surroundings are brighter than the
+     * pixel: halos around text and borders, while flat areas (photos,
+     * web pages) keep their contrast. */
+    "  if (glow > 0.0) {\n"
+    "    vec3 g = texture2D(glowtex, v_uv).rgb;\n"
+    "    c = min(c + max(g - c, 0.0) * glow, 1.0);\n"
+    "  }\n"
+    "  if (scan_dark > 0.0) {\n"
+    "    float row = area.y + area.w - gl_FragCoord.y;\n" /* px from the output's top */
+    "    float d = 0.5 - 0.5 * cos(6.2831853 * fract(row / scan_period));\n"
+    "    c *= 1.0 - scan_dark * d;\n"
+    "  }\n"
+    "  if (vignette > 0.0) {\n"
+    "    vec2 p = (gl_FragCoord.xy - area.xy) / area.zw * 2.0 - 1.0;\n"
+    "    float r = length(p) * 0.70710678;\n"
+    "    c *= 1.0 - vignette * smoothstep(0.35, 1.0, r);\n"
+    "  }\n"
+    "  gl_FragColor = vec4(c, 1.0);\n"
     "}\n";
 
 static const char *fs_text_src =
@@ -164,7 +302,7 @@ struct atlas_slot {
 
 static struct {
     GLuint tex, prog;
-    GLint u_screen, u_color;
+    GLint u_screen, u_color, u_shift;
     int shelf_x, shelf_y, shelf_h;
     uint32_t gen;
     GLfloat *verts;
@@ -192,6 +330,7 @@ static bool atlas_init(void)
     glDeleteShader(f);
     atlas.u_screen = glGetUniformLocation(atlas.prog, "screen");
     atlas.u_color = glGetUniformLocation(atlas.prog, "color");
+    atlas.u_shift = glGetUniformLocation(atlas.prog, "shift");
     glGenTextures(1, &atlas.tex);
     glBindTexture(GL_TEXTURE_2D, atlas.tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -272,6 +411,7 @@ static void verts_push(GLfloat x, GLfloat y, GLfloat u, GLfloat v)
 
 static void set_color(GLint loc, uint32_t rgb, float a)
 {
+    a *= comp.alpha;
     glUniform4f(loc, (float)((rgb >> 16) & 0xff) / 255.0f * a,
                 (float)((rgb >> 8) & 0xff) / 255.0f * a, (float)(rgb & 0xff) / 255.0f * a, a);
 }
@@ -318,6 +458,7 @@ static void draw_text(struct font *f, const char *s, int x, int baseline, int cl
         return;
     glUseProgram(atlas.prog);
     glUniform2f(atlas.u_screen, (GLfloat)comp.sw, (GLfloat)comp.sh);
+    glUniform2f(atlas.u_shift, comp.shift_x, comp.shift_y);
     set_color(atlas.u_color, rgb, 1.0f);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, atlas.tex);
@@ -345,9 +486,9 @@ static GLuint compile(GLenum type, const char *src)
     return s;
 }
 
-static GLuint link_program(const char *fs)
+static GLuint link_with(const char *vs, const char *fs)
 {
-    GLuint v = compile(GL_VERTEX_SHADER, vs_src), f = compile(GL_FRAGMENT_SHADER, fs);
+    GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
     if (!v || !f)
         return 0;
     GLuint p = glCreateProgram();
@@ -365,6 +506,42 @@ static GLuint link_program(const char *fs)
         return 0;
     }
     return p;
+}
+
+static GLuint link_program(const char *fs)
+{
+    return link_with(vs_src, fs);
+}
+
+/* Effect shaders. Failing here only costs the effects. */
+static bool post_setup(void)
+{
+    comp.prog_copy = link_with(vs_post_src, fs_copy_src);
+    comp.prog_down = link_with(vs_post_src, fs_down_src);
+    comp.prog_blur = link_with(vs_post_src, fs_blur_src);
+    comp.prog_final = link_with(vs_post_src, fs_final_src);
+    if (!comp.prog_copy || !comp.prog_down || !comp.prog_blur || !comp.prog_final)
+        return false;
+#define U(p, name) glGetUniformLocation(comp.p, name)
+    comp.u_copy_dst = U(prog_copy, "dst");
+    comp.u_copy_src = U(prog_copy, "src");
+    comp.u_down_dst = U(prog_down, "dst");
+    comp.u_down_src = U(prog_down, "src");
+    comp.u_down_texel = U(prog_down, "texel");
+    comp.u_blur_dst = U(prog_blur, "dst");
+    comp.u_blur_src = U(prog_blur, "src");
+    comp.u_blur_dir = U(prog_blur, "dir");
+    comp.u_fin_dst = U(prog_final, "dst");
+    comp.u_fin_src = U(prog_final, "src");
+    comp.u_fin_scene = U(prog_final, "scene");
+    comp.u_fin_glowtex = U(prog_final, "glowtex");
+    comp.u_fin_glow = U(prog_final, "glow");
+    comp.u_fin_scan_dark = U(prog_final, "scan_dark");
+    comp.u_fin_scan_period = U(prog_final, "scan_period");
+    comp.u_fin_vignette = U(prog_final, "vignette");
+    comp.u_fin_area = U(prog_final, "area");
+#undef U
+    return true;
 }
 
 static bool has_ext(const char *list, const char *ext)
@@ -447,12 +624,18 @@ static bool egl_setup(void)
     comp.u_tex_recolor = glGetUniformLocation(comp.prog_tex, "recolor");
     comp.u_tex_dark = glGetUniformLocation(comp.prog_tex, "dark");
     comp.u_tex_bright = glGetUniformLocation(comp.prog_tex, "bright");
+    comp.u_tex_shift = glGetUniformLocation(comp.prog_tex, "shift");
+    comp.u_solid_shift = glGetUniformLocation(comp.prog_solid, "shift");
     comp.u_solid_screen = glGetUniformLocation(comp.prog_solid, "screen");
     comp.u_solid_rect = glGetUniformLocation(comp.prog_solid, "rect");
     comp.u_solid_color = glGetUniformLocation(comp.prog_solid, "color");
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &comp.max_tex);
     if (!atlas_init())
         return false;
+    if (!post_setup()) {
+        log_warn("compositor: effect shaders failed; running without effects");
+        comp.fbo_failed = true;
+    }
     snprintf(comp.renderer, sizeof comp.renderer, "%s", (const char *)glGetString(GL_RENDERER));
     return true;
 }
@@ -730,8 +913,10 @@ static const GLfloat unit_quad[] = { 0, 0, 1, 0, 0, 1, 1, 1 };
 
 static void draw_solid(struct rect r, float cr, float cg, float cb, float ca)
 {
+    ca *= comp.alpha;
     glUseProgram(comp.prog_solid);
     glUniform2f(comp.u_solid_screen, (GLfloat)comp.sw, (GLfloat)comp.sh);
+    glUniform2f(comp.u_solid_shift, comp.shift_x, comp.shift_y);
     glUniform4f(comp.u_solid_rect, (GLfloat)r.x, (GLfloat)r.y, (GLfloat)r.w, (GLfloat)r.h);
     glUniform4f(comp.u_solid_color, cr * ca, cg * ca, cb * ca, ca);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, unit_quad);
@@ -750,7 +935,8 @@ static void draw_window(struct cwin *w)
      * RGBA, so swap in the shader. EGLImages come out right already. */
     glUniform1i(comp.u_tex_swizzle, comp.use_pixmap ? 0 : 1);
     glUniform1i(comp.u_tex_opaque, w->depth == 32 ? 0 : 1);
-    glUniform1f(comp.u_tex_alpha, 1.0f);
+    glUniform1f(comp.u_tex_alpha, comp.alpha);
+    glUniform2f(comp.u_tex_shift, comp.shift_x, comp.shift_y);
     bool recolor = false;
     if (wm.theme && tray_is_wrapper(w->id, &recolor) && recolor) {
         uint32_t d = wm.theme->bar_bg, b = wm.theme->bar_text;
@@ -775,6 +961,7 @@ static void draw_tri(const int *p, uint32_t rgb)
         v[i] = (GLfloat)p[i];
     glUseProgram(comp.prog_solid);
     glUniform2f(comp.u_solid_screen, (GLfloat)comp.sw, (GLfloat)comp.sh);
+    glUniform2f(comp.u_solid_shift, comp.shift_x, comp.shift_y);
     glUniform4f(comp.u_solid_rect, 0, 0, 1, 1);
     set_color(comp.u_solid_color, rgb, 1.0f);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
@@ -843,28 +1030,460 @@ static void draw_bars(void)
             draw_ops(&o->bar, o->font);
 }
 
-static void draw_background(void)
+static void draw_output_grid(const struct output *o)
 {
     const struct theme *t = wm.theme;
     if (!t || t->grid == THEME_NONE || t->grid_step <= 0)
         return;
-    struct output *o;
-    list_for_each(o, &wm.outputs, link) {
-        int step = (int)(t->grid_step * (o->scale > 0 ? o->scale : 1));
-        if (step < 4)
-            continue;
-        for (int x = o->rect.x; x < o->rect.x + o->rect.w; x += step)
-            draw_rgb_rect((struct rect){ x, o->rect.y, 1, o->rect.h }, t->grid);
-        for (int y = o->rect.y; y < o->rect.y + o->rect.h; y += step)
-            draw_rgb_rect((struct rect){ o->rect.x, y, o->rect.w, 1 }, t->grid);
-    }
+    int step = (int)(t->grid_step * (o->scale > 0 ? o->scale : 1));
+    if (step < 4)
+        return;
+    for (int x = o->rect.x; x < o->rect.x + o->rect.w; x += step)
+        draw_rgb_rect((struct rect){ x, o->rect.y, 1, o->rect.h }, t->grid);
+    for (int y = o->rect.y; y < o->rect.y + o->rect.h; y += step)
+        draw_rgb_rect((struct rect){ o->rect.x, y, o->rect.w, 1 }, t->grid);
 }
+
+static void draw_background(void)
+{
+    struct output *o;
+    list_for_each(o, &wm.outputs, link)
+        draw_output_grid(o);
+}
+
+/* ---------- effects and animation ---------- */
 
 static double now_ms(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static bool output_exists(const struct output *o)
+{
+    struct output *it;
+    list_for_each(it, &wm.outputs, link)
+        if (it == o)
+            return true;
+    return false;
+}
+
+static bool fx_enabled(void)
+{
+    return comp.active && comp.policy.user;
+}
+
+static int anim_ms(void)
+{
+    return fx_enabled() && wm.config ? wm.config->animation_ms : 0;
+}
+
+/* Linear progress 0-1 of an animation that began at `start`. */
+static double anim_t(double start)
+{
+    int ms = anim_ms();
+    double t = ms > 0 ? (now_ms() - start) / ms : 1;
+    if (comp.hold >= 0 && t > comp.hold)
+        t = comp.hold;
+    return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+static void scissor(struct rect r)
+{
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(r.x, comp.sh - (r.y + r.h), r.w > 0 ? r.w : 0, r.h > 0 ? r.h : 0);
+}
+
+static bool fbo_ensure(struct fbo *f, int w, int h)
+{
+    if (f->fb && f->w == w && f->h == h)
+        return true;
+    if (comp.fbo_failed || w <= 0 || h <= 0 || w > comp.max_tex || h > comp.max_tex) {
+        if (!comp.fbo_failed)
+            log_warn("compositor: screen %dx%d is larger than the GPU's textures (%d); "
+                     "effects are off", w, h, comp.max_tex);
+        comp.fbo_failed = true;
+        return false;
+    }
+    if (!f->fb) {
+        glGenFramebuffers(1, &f->fb);
+        glGenTextures(1, &f->tex);
+    }
+    glBindTexture(GL_TEXTURE_2D, f->tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glBindFramebuffer(GL_FRAMEBUFFER, f->fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, f->tex, 0);
+    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        log_warn("compositor: offscreen buffer incomplete (0x%x); effects are off", st);
+        comp.fbo_failed = true;
+        return false;
+    }
+    f->w = w;
+    f->h = h;
+    return true;
+}
+
+static void fbo_free(struct fbo *f)
+{
+    if (f->fb)
+        glDeleteFramebuffers(1, &f->fb);
+    if (f->tex)
+        glDeleteTextures(1, &f->tex);
+    *f = (struct fbo){ 0 };
+}
+
+/* A quad for the post programs: dst in pixels (top-left origin) on a
+ * target of tw x th; src in pixels of a texture of sw x sh that was
+ * rendered with the same top-left convention (so rows are flipped). */
+static void post_quad(GLint u_dst, GLint u_src, struct rect dst, int tw, int th,
+                      struct rect src, int sw, int sh)
+{
+    glUniform4f(u_dst, (GLfloat)dst.x / tw * 2 - 1, 1 - (GLfloat)dst.y / th * 2,
+                (GLfloat)(dst.x + dst.w) / tw * 2 - 1, 1 - (GLfloat)(dst.y + dst.h) / th * 2);
+    glUniform4f(u_src, (GLfloat)src.x / sw, 1 - (GLfloat)src.y / sh,
+                (GLfloat)(src.x + src.w) / sw, 1 - (GLfloat)(src.y + src.h) / sh);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, unit_quad);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+/* Does this window move with a node switch on tr.out? Windows of the node
+ * shown there do; ICE panels, docks, menus and the tray stay put. */
+static bool slides_with_node(const struct cwin *w)
+{
+    struct client *c = client_find_frame(w->id);
+    return c && c->node && c->node->output == comp.tr.out;
+}
+
+/* Draw one window with its decorations, applying its own slide. */
+static void draw_cwin(struct cwin *w)
+{
+    bool ghost = w->slide.active && w->slide.out && w->tex;
+    if ((!w->mapped && !ghost) || w->input_only)
+        return;
+    if (w->mapped)
+        update_texture(w);
+    float sx = comp.shift_x, sy = comp.shift_y, a = comp.alpha;
+    if (w->slide.active) {
+        double e = fx_ease(anim_t(w->slide.start));
+        double away = w->slide.out ? e : 1 - e;
+        comp.shift_x += (float)(w->slide.dx * away);
+        comp.shift_y += (float)(w->slide.dy * away);
+        if (w->slide.fade)
+            comp.alpha *= (float)(1 - away);
+        scissor(w->slide.clip);
+    }
+    draw_window(w);
+    draw_decorations(w);
+    if (w->slide.active)
+        glDisable(GL_SCISSOR_TEST);
+    comp.shift_x = sx;
+    comp.shift_y = sy;
+    comp.alpha = a;
+}
+
+/* Background, bars and windows. During a node switch the switching
+ * output's work area shows the old picture and the new node side by
+ * side, both moved along the direction of travel. */
+static void draw_scene(void)
+{
+    draw_background();
+    draw_bars();
+    struct cwin *w;
+    if (!comp.tr.active) {
+        list_for_each(w, &comp.stack, link)
+            draw_cwin(w);
+        return;
+    }
+    double e = fx_ease(anim_t(comp.tr.start));
+    struct rect a = comp.tr.area;
+    int ox, oy, nx, ny;
+    fx_slide_offsets(comp.tr.dx, comp.tr.dy, a.w, a.h, e, &ox, &oy, &nx, &ny);
+    uint32_t bg = wm.theme ? wm.theme->background : 0x010803;
+    scissor(a);
+    draw_rgb_rect(a, bg);
+    comp.shift_x = (float)nx;
+    comp.shift_y = (float)ny;
+    draw_output_grid(comp.tr.out);
+    list_for_each(w, &comp.stack, link)
+        if (slides_with_node(w))
+            draw_cwin(w);
+    comp.shift_x = comp.shift_y = 0;
+    /* The old node's picture. */
+    glUseProgram(comp.prog_copy);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, comp.snap.tex);
+    post_quad(comp.u_copy_dst, comp.u_copy_src, (struct rect){ a.x + ox, a.y + oy, a.w, a.h },
+              comp.sw, comp.sh, a, comp.snap.w, comp.snap.h);
+    /* The seam between the two nodes. */
+    if (wm.theme) {
+        uint32_t seam = wm.theme->unfocused.border;
+        if (comp.tr.dx)
+            draw_rgb_rect((struct rect){ a.x + (comp.tr.dx > 0 ? nx : ox) - 1, a.y, 1, a.h },
+                          seam);
+        else
+            draw_rgb_rect((struct rect){ a.x, a.y + (comp.tr.dy > 0 ? ny : oy) - 1, a.w, 1 },
+                          seam);
+    }
+    glDisable(GL_SCISSOR_TEST);
+    list_for_each(w, &comp.stack, link)
+        if (!slides_with_node(w))
+            draw_cwin(w);
+}
+
+/* Glow source: the scene at a quarter size, blurred. Returns its texture
+ * or 0. */
+static GLuint build_glow(void)
+{
+    int gw = (comp.sw + 3) / 4, gh = (comp.sh + 3) / 4;
+    if (!fbo_ensure(&comp.glow_a, gw, gh) || !fbo_ensure(&comp.glow_b, gw, gh))
+        return 0;
+    struct rect full = { 0, 0, gw, gh };
+    glViewport(0, 0, gw, gh);
+    glActiveTexture(GL_TEXTURE0);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_a.fb);
+    glUseProgram(comp.prog_down);
+    glUniform2f(comp.u_down_texel, 1.0f / (GLfloat)comp.sw, 1.0f / (GLfloat)comp.sh);
+    glBindTexture(GL_TEXTURE_2D, comp.scene.tex);
+    post_quad(comp.u_down_dst, comp.u_down_src, full, gw, gh,
+              (struct rect){ 0, 0, comp.sw, comp.sh }, comp.sw, comp.sh);
+
+    glUseProgram(comp.prog_blur);
+    glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_b.fb);
+    glUniform2f(comp.u_blur_dir, 1.0f / (GLfloat)gw, 0);
+    glBindTexture(GL_TEXTURE_2D, comp.glow_a.tex);
+    post_quad(comp.u_blur_dst, comp.u_blur_src, full, gw, gh, full, gw, gh);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_a.fb);
+    glUniform2f(comp.u_blur_dir, 0, 1.0f / (GLfloat)gh);
+    glBindTexture(GL_TEXTURE_2D, comp.glow_b.tex);
+    post_quad(comp.u_blur_dst, comp.u_blur_src, full, gw, gh, full, gw, gh);
+    return comp.glow_a.tex;
+}
+
+static void final_quad(struct rect r, double scale, GLuint glow)
+{
+    struct fx_params p = fx_params_for(wm.theme, scale);
+    glUniform1f(comp.u_fin_glow, glow ? p.glow : 0);
+    glUniform1f(comp.u_fin_scan_dark, p.scan_dark);
+    glUniform1f(comp.u_fin_scan_period, (GLfloat)p.scan_period);
+    glUniform1f(comp.u_fin_vignette, p.vignette);
+    glUniform4f(comp.u_fin_area, (GLfloat)r.x, (GLfloat)(comp.sh - r.y - r.h), (GLfloat)r.w,
+                (GLfloat)r.h);
+    post_quad(comp.u_fin_dst, comp.u_fin_src, r, comp.sw, comp.sh, r, comp.sw, comp.sh);
+}
+
+/* Scene texture to the screen with the theme's effects, per output (each
+ * monitor gets its own vignette and scanline phase). */
+static void post_process(void)
+{
+    glDisable(GL_BLEND);
+    bool want_glow = false;
+    struct output *o;
+    list_for_each(o, &wm.outputs, link)
+        want_glow = want_glow || fx_params_for(wm.theme, o->scale).glow > 0;
+    if (list_empty(&wm.outputs))
+        want_glow = fx_params_for(wm.theme, 1).glow > 0;
+    GLuint glow = want_glow ? build_glow() : 0;
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, comp.sw, comp.sh);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(comp.prog_final);
+    glUniform1i(comp.u_fin_scene, 0);
+    glUniform1i(comp.u_fin_glowtex, 1);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, glow ? glow : comp.scene.tex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, comp.scene.tex);
+    if (list_empty(&wm.outputs))
+        final_quad((struct rect){ 0, 0, comp.sw, comp.sh }, 1, glow);
+    list_for_each(o, &wm.outputs, link)
+        final_quad(o->rect, o->scale, glow);
+    glEnable(GL_BLEND);
+}
+
+/* Effects to draw this frame? */
+static bool want_post(void)
+{
+    if (!fx_enabled() || comp.fbo_failed || !wm.theme)
+        return false;
+    struct output *o;
+    list_for_each(o, &wm.outputs, link) {
+        struct fx_params p = fx_params_for(wm.theme, o->scale);
+        if (fx_params_any(&p))
+            return true;
+    }
+    struct fx_params p = fx_params_for(wm.theme, 1);
+    return list_empty(&wm.outputs) && fx_params_any(&p);
+}
+
+/* End finished animations; true while any is still running. */
+static bool animations_step(void)
+{
+    bool running = false;
+    if (comp.tr.active) {
+        if (!output_exists(comp.tr.out) || anim_t(comp.tr.start) >= 1)
+            comp.tr.active = false;
+        else
+            running = true;
+    }
+    struct cwin *w;
+    list_for_each(w, &comp.stack, link) {
+        if (!w->slide.active)
+            continue;
+        if (anim_t(w->slide.start) >= 1) {
+            w->slide.active = false;
+            if (!w->mapped)
+                release_texture(w);
+        } else {
+            running = true;
+        }
+    }
+    return running;
+}
+
+static void anim_tick(void *data)
+{
+    comp.need_render = true;
+}
+
+static void anim_wake(bool on)
+{
+    if (!comp.anim_timer)
+        comp.anim_timer = loop_timer_create(wm.loop, anim_tick, NULL);
+    if (!comp.anim_timer)
+        return;
+    bool armed = loop_timer_armed(comp.anim_timer);
+    /* About twice a 60 Hz frame; swapping waits for the vertical blank,
+     * so frames still land once per refresh. */
+    if (on && !armed)
+        loop_timer_arm(comp.anim_timer, 8, 8);
+    else if (!on && armed)
+        loop_timer_arm(comp.anim_timer, 0, 0);
+}
+
+void comp_node_transition(struct output *o, int dx, int dy)
+{
+    if (!comp.active || !comp.redirected || anim_ms() <= 0 || !o || (!dx && !dy))
+        return;
+    if (!fbo_ensure(&comp.snap, comp.sw, comp.sh))
+        return;
+    /* Picture of the node being left, as it is on screen now. */
+    comp.tr.active = false;
+    comp.tr.out = o;
+    comp.tr.area = o->workarea;
+    struct rect a = o->workarea;
+    if (a.w <= 0 || a.h <= 0)
+        return;
+    glBindFramebuffer(GL_FRAMEBUFFER, comp.snap.fb);
+    glViewport(0, 0, comp.sw, comp.sh);
+    glEnableVertexAttribArray(0);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    scissor(a);
+    uint32_t bg = wm.theme ? wm.theme->background : 0x010803;
+    glClearColor((float)((bg >> 16) & 0xff) / 255.0f, (float)((bg >> 8) & 0xff) / 255.0f,
+                 (float)(bg & 0xff) / 255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_output_grid(o);
+    struct cwin *w;
+    list_for_each(w, &comp.stack, link)
+        if (slides_with_node(w) && !w->slide.active)
+            draw_cwin(w);
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    /* Slide along the main axis of travel only. */
+    if (abs(dx) >= abs(dy))
+        dy = 0;
+    else
+        dx = 0;
+    comp.tr.dx = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+    comp.tr.dy = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+    comp.tr.start = now_ms();
+    comp.tr.active = true;
+    comp.need_render = true;
+    anim_wake(true);
+}
+
+void comp_slide_window(xcb_window_t win, int dx, int dy, int clip_x, int clip_y, int clip_w,
+                       int clip_h, bool fade, bool out)
+{
+    if (!comp.active || anim_ms() <= 0)
+        return;
+    struct cwin *w = find(win);
+    if (!w && !out) {
+        /* A frame made a moment ago: its CreateNotify is still queued. */
+        add_win(win, XCB_NONE);
+        w = find(win);
+    }
+    if (!w || (out && !w->tex))
+        return;
+    w->slide.active = true;
+    w->slide.out = out;
+    w->slide.fade = fade;
+    w->slide.dx = dx;
+    w->slide.dy = dy;
+    w->slide.clip = (struct rect){ clip_x, clip_y, clip_w, clip_h };
+    w->slide.start = now_ms();
+    comp.need_render = true;
+    anim_wake(true);
+}
+
+static void effects_changed(const char *why)
+{
+    log_info("compositor: effects %s (%s)", comp.policy.user ? "on" : "off", why);
+    if (!comp.policy.user) {
+        /* Stop anything in motion at its end. */
+        comp.tr.active = false;
+        struct cwin *w;
+        list_for_each(w, &comp.stack, link) {
+            if (w->slide.active && !w->mapped)
+                release_texture(w);
+            w->slide.active = false;
+        }
+    }
+    comp.need_render = true;
+}
+
+bool comp_effects_set(int mode)
+{
+    if (!comp.active)
+        return false;
+    bool on = mode < 0 ? !comp.policy.user : mode > 0;
+    if (on != comp.policy.user || comp.policy.auto_off) {
+        fx_policy_set(&comp.policy, on);
+        effects_changed("command");
+    }
+    return true;
+}
+
+void comp_battery_changed(const struct battery *b)
+{
+    if (!comp.active || !wm.config)
+        return;
+    if (fx_policy_battery(&comp.policy, b, wm.config->effects_battery))
+        effects_changed(comp.policy.auto_off ? "battery low" : "battery recovered");
+}
+
+void comp_config_changed(void)
+{
+    if (!comp.active || !wm.config)
+        return;
+    bool was = comp.policy.user;
+    fx_policy_init(&comp.policy, wm.config->effects);
+    fx_policy_battery(&comp.policy, &wm.status.bat, wm.config->effects_battery);
+    if (was != comp.policy.user)
+        effects_changed("config");
+    comp.need_render = true;
 }
 
 static void write_screenshot(const char *path)
@@ -894,6 +1513,10 @@ static void render(void)
     if (!comp.redirected)
         return;
     double t0 = now_ms();
+    bool running = animations_step();
+    bool post = want_post() && fbo_ensure(&comp.scene, comp.sw, comp.sh);
+    comp.fx_drawn = post;
+    glBindFramebuffer(GL_FRAMEBUFFER, post ? comp.scene.fb : 0);
     glViewport(0, 0, comp.sw, comp.sh);
     uint32_t bg = wm.theme ? wm.theme->background : 0x010803;
     glClearColor((float)((bg >> 16) & 0xff) / 255.0f, (float)((bg >> 8) & 0xff) / 255.0f,
@@ -902,24 +1525,25 @@ static void render(void)
     glEnableVertexAttribArray(0);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    draw_background();
-    draw_bars();
-    struct cwin *w;
-    list_for_each(w, &comp.stack, link) {
-        if (!w->mapped || w->input_only)
-            continue;
-        update_texture(w);
-        draw_window(w);
-        draw_decorations(w);
-    }
+    draw_scene();
+    if (post)
+        post_process();
     if (comp.pending_shot) {
         glFinish();
         write_screenshot(comp.pending_shot);
         free(comp.pending_shot);
         comp.pending_shot = NULL;
     }
+    if (comp.sync_timing)
+        glFinish();
+    /* Timed before the swap, which may wait for the vertical blank. */
+    double ms = now_ms() - t0;
     eglSwapBuffers(comp.dpy, comp.surf);
-    comp.last_ms = now_ms() - t0;
+    /* With the hold test hook animations never end; stop redrawing. */
+    if (comp.hold >= 0)
+        running = false;
+    anim_wake(running);
+    comp.last_ms = ms;
     if (comp.last_ms > comp.max_ms)
         comp.max_ms = comp.last_ms;
     comp.total_ms += comp.last_ms;
@@ -998,6 +1622,8 @@ void comp_handle_event(const xcb_generic_event_t *ev)
         struct cwin *w = find(e->window);
         if (w) {
             w->mapped = true;
+            if (w->slide.active && w->slide.out)
+                w->slide.active = false; /* back before it finished leaving */
             release_texture(w); /* a new backing pixmap comes with mapping */
             comp.need_render = true;
         }
@@ -1008,7 +1634,9 @@ void comp_handle_event(const xcb_generic_event_t *ev)
         struct cwin *w = find(e->window);
         if (w && e->event == wm.root) {
             w->mapped = false;
-            release_texture(w);
+            /* Sliding out: keep the last picture until the slide ends. */
+            if (!(w->slide.active && w->slide.out))
+                release_texture(w);
             comp.need_render = true;
         }
         break;
@@ -1167,7 +1795,15 @@ bool comp_init(void)
     xcb_ungrab_server(wm.conn);
     comp.active = true;
     comp.need_render = true;
-    loop_add_prepare(wm.loop, prepare, NULL);
+    fx_policy_init(&comp.policy, !wm.config || wm.config->effects);
+    const char *hold = getenv("DECKWM_TEST_ANIM_HOLD");
+    comp.hold = hold && *hold ? strtod(hold, NULL) : -1;
+    const char *timing = getenv("DECKWM_FRAME_TIMING");
+    comp.sync_timing = timing && *timing && strcmp(timing, "0");
+    static bool prepare_added;
+    if (!prepare_added)
+        loop_add_prepare(wm.loop, prepare, NULL);
+    prepare_added = true;
     log_info("compositor: %s (%s textures)", comp.renderer,
              comp.use_pixmap ? "zero-copy pixmap" : "shm copy");
     return true;
@@ -1180,7 +1816,13 @@ void comp_fini(void)
         list_for_each_safe(w, tmp, &comp.stack, link)
             remove_win(w, false);
     }
+    loop_timer_destroy(comp.anim_timer);
+    comp.anim_timer = NULL;
     if (comp.dpy != EGL_NO_DISPLAY && comp.dpy) {
+        fbo_free(&comp.scene);
+        fbo_free(&comp.glow_a);
+        fbo_free(&comp.glow_b);
+        fbo_free(&comp.snap);
         eglMakeCurrent(comp.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (comp.surf)
             eglDestroySurface(comp.dpy, comp.surf);
@@ -1203,6 +1845,8 @@ void comp_fini(void)
         shmdt(comp.shmaddr);
     free(comp.pending_shot);
     memset(&comp, 0, sizeof comp);
+    comp.alpha = 1.0f;
+    comp.hold = -1;
     /* The free hook stays: it only releases slot memory, and fonts are
      * closed after the compositor. */
     free(atlas.verts);
@@ -1231,6 +1875,26 @@ void comp_dump(struct json_writer *w)
     jw_key(w, "avg_ms"); jw_num(w, comp.frames ? comp.total_ms / (double)comp.frames : 0);
     jw_key(w, "unredirected_for"); jw_int(w, comp.unredirected_for);
     jw_key(w, "windows"); jw_int(w, (int64_t)list_length(&comp.stack));
+    jw_key(w, "timing"); jw_str(w, comp.sync_timing ? "gpu" : "cpu");
+    jw_key(w, "effects"); jw_obj_begin(w);
+    jw_key(w, "enabled"); jw_bool(w, fx_enabled());
+    jw_key(w, "drawn"); jw_bool(w, comp.active && comp.fx_drawn);
+    jw_key(w, "auto_off"); jw_bool(w, comp.policy.auto_off);
+    jw_key(w, "battery_low"); jw_bool(w, comp.policy.low);
+    jw_key(w, "unavailable"); jw_bool(w, comp.fbo_failed);
+    struct fx_params p = fx_params_for(wm.theme, wm.focus_out ? wm.focus_out->scale : 1);
+    jw_key(w, "scanlines"); jw_num(w, p.scan_dark);
+    jw_key(w, "scan_period"); jw_int(w, p.scan_period);
+    jw_key(w, "glow"); jw_num(w, p.glow);
+    jw_key(w, "vignette"); jw_num(w, p.vignette);
+    jw_obj_end(w);
+    bool sliding = false;
+    struct cwin *cw;
+    if (comp.stack.next)
+        list_for_each(cw, &comp.stack, link)
+            sliding = sliding || cw->slide.active;
+    jw_key(w, "transition"); jw_bool(w, comp.tr.active);
+    jw_key(w, "sliding"); jw_bool(w, sliding);
     jw_obj_end(w);
 }
 

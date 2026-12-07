@@ -36,6 +36,26 @@ bool comp_is_own_window(xcb_window_t win);
 /* BadDamage from a window that was destroyed a moment ago is expected. */
 bool comp_error_is_benign(const xcb_generic_error_t *e);
 
+/* Effects: the theme's scanlines, glow and vignette, plus motion (node
+ * switches, ICE panels). mode: 1 on, 0 off, -1 toggle. False if not
+ * compositing. */
+bool comp_effects_set(int mode);
+/* Re-read `effects`, `effects_battery` and `animation_ms` after a reload. */
+void comp_config_changed(void);
+/* A new battery reading: effects go off below `effects_battery`. */
+struct battery;
+void comp_battery_changed(const struct battery *b);
+
+/* Call before output o switches nodes: the old picture slides out and
+ * the new node slides in along (dx, dy) (grid steps; sign is what counts). */
+struct output;
+void comp_node_transition(struct output *o, int dx, int dy);
+/* Slide a top-level window in (from offset dx,dy to its place) or out (to
+ * the offset; call before unmapping it). Drawn only inside the clip
+ * rectangle; fade also fades it. No-op without animation. */
+void comp_slide_window(xcb_window_t win, int dx, int dy, int clip_x, int clip_y, int clip_w,
+                       int clip_h, bool fade, bool out);
+
 /* For :diag and IPC. */
 void comp_dump(struct json_writer *w);
 /* Render a frame and save it as a binary PPM (for tests and bug

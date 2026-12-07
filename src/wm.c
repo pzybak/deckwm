@@ -677,6 +677,7 @@ static void sample_status(void *data)
     } else {
         wf->ssid[0] = '\0';
     }
+    comp_battery_changed(&wm.status.bat);
     wm_bars_changed();
 }
 
@@ -751,6 +752,9 @@ void wm_show_node(struct node *n)
     }
     struct output *o = wm.focus_out;
     struct node *old = o->node;
+    /* The old picture slides away in the direction of travel. */
+    if (old)
+        comp_node_transition(o, n->gx - old->gx, n->gy - old->gy);
     if (old)
         old->output = NULL;
     n->output = o;
@@ -1264,6 +1268,7 @@ void wm_reload(void)
     apply_config();
     ice_sync_config(cfg);
     wm_apply_theme();
+    comp_config_changed();
     wm_arrange();
     run_execs(cfg->exec_always, cfg->nexec_always);
     log_info("config reloaded (%zu bindings, %zu errors)", cfg->nbindings, cfg->nerrors);
