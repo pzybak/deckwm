@@ -109,6 +109,9 @@ bindsym $mod+Shift+e exit
 # effects_battery percent (0 = never) and come back on the charger.
 bindsym $mod+x effects toggle
 effects yes
+# Effects stay off what windows show (apart from a little glow at their
+# edges); `yes` puts the whole screen under them, like an old CRT.
+effects_windows no
 effects_battery 20
 # Length of the slides in milliseconds; 0 turns motion off but keeps the
 # look.

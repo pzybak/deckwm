@@ -1,2 +1,2 @@
-phosphor-green: effects off 6.07 ms, theme strength 14.84 ms, double 12.59 ms
-sprawl-noir: effects off 6.32 ms, theme strength 12.64 ms, double 12.54 ms
+phosphor-green: effects off 6.85 ms, theme strength 18.26 ms (over windows too: 14.36 ms), double 17.81 ms
+sprawl-noir: effects off 6.38 ms, theme strength 17.61 ms (over windows too: 14.28 ms), double 17.81 ms

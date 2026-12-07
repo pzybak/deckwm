@@ -37,7 +37,7 @@ static void usage(void)
           "  [--min WxH] [--max WxH] [--transient-for WIN] [--type TYPE]\n"
           "  [--urgent] [--fullscreen] [--no-delete] [--no-pid]\n"
           "  [--strut LEFT,RIGHT,TOP,BOTTOM] [--bypass-compositor]\n"
-          "  [--unmap-after MS] [--exit-after MS]\n", stderr);
+          "  [--unmap-after MS] [--exit-after MS] [--bg RRGGBB]\n", stderr);
     exit(2);
 }
 
@@ -265,6 +265,7 @@ int main(int argc, char **argv)
     bool has_partial = false;
     int px = 10, py = 10;
     int unmap_after = 0, exit_after = 0;
+    long bg = -1;           /* --bg RRGGBB: fill color (TrueColor visuals) */
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -298,6 +299,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "--unmap-after")) { NEEDARG(); unmap_after = atoi(v); }
         else if (!strcmp(a, "--exit-after")) { NEEDARG(); exit_after = atoi(v); }
+        else if (!strcmp(a, "--bg")) { NEEDARG(); bg = strtol(v, NULL, 16); }
         else if (!strcmp(a, "--urgent")) urgent = true;
         else if (!strcmp(a, "--fullscreen")) fullscreen = true;
         else if (!strcmp(a, "--no-delete")) del = false;
@@ -314,7 +316,7 @@ int main(int argc, char **argv)
     }
     xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(conn)).data;
     xcb_window_t win = xcb_generate_id(conn);
-    uint32_t vals[] = { scr->black_pixel,
+    uint32_t vals[] = { bg >= 0 ? (uint32_t)bg : scr->black_pixel,
                         XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_EXPOSURE |
                         XCB_EVENT_MASK_FOCUS_CHANGE };
     xcb_create_window(conn, XCB_COPY_FROM_PARENT, win, scr->root, (int16_t)px, (int16_t)py,

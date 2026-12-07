@@ -93,13 +93,20 @@ for t in phosphor-green sprawl-noir; do
     sleep 0.3
     msg screenshot "$OUT/$t-fx-1x.ppm"
     on=$(frame_ms)
+    # The same with the effects over window contents too.
+    printf 'theme fx\neffects_windows yes\n' >"$DECKWM_TEST_TMP/cfg"
+    msg reload
+    sleep 0.5
+    msg screenshot "$OUT/$t-fx-1x-windows.ppm"
+    onw=$(frame_ms)
+    printf 'theme fx\n' >"$DECKWM_TEST_TMP/cfg"
     fxtheme "$t" 2
     msg reload
     sleep 0.5
     msg screenshot "$OUT/$t-fx-2x.ppm"
     on2=$(frame_ms)
-    printf '%s: effects off %s ms, theme strength %s ms, double %s ms\n' \
-        "$t" "$off" "$on" "$on2" >>"$TIMES"
+    printf '%s: effects off %s ms, theme strength %s ms (over windows too: %s ms), double %s ms\n' \
+        "$t" "$off" "$on" "$onw" "$on2" >>"$TIMES"
     pkill -f "xterm -bg" 2>/dev/null
     pkill -f "tray-icon" 2>/dev/null
     stop_wm

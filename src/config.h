@@ -97,6 +97,7 @@ struct config {
     bool compositor;            /* default yes */
     char compositor_backend[8]; /* auto, pixmap or copy */
     bool effects;               /* scanlines/glow/vignette and motion; default yes */
+    bool effects_windows;       /* also over window contents; default no */
     int effects_battery;        /* switch effects off below this %, 0 = never; default 20 */
     int animation_ms;           /* node switches and ICE panels; 0 = none; default 150 */
     /* The deck console: `console width 50%|900px`, `console rows 8`. */

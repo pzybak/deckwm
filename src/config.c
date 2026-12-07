@@ -611,11 +611,13 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             add_error(p, "compositor_backend takes auto, pixmap or copy");
         else
             snprintf(c->compositor_backend, sizeof c->compositor_backend, "%s", w.v[1]);
-    } else if (!strcmp(d, "effects")) {
+    } else if (!strcmp(d, "effects") || !strcmp(d, "effects_windows")) {
         if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
-            add_error(p, "effects takes yes or no");
-        else
+            add_error(p, "%s takes yes or no", d);
+        else if (!strcmp(d, "effects"))
             c->effects = !strcmp(w.v[1], "yes");
+        else
+            c->effects_windows = !strcmp(w.v[1], "yes");
     } else if (!strcmp(d, "effects_battery") || !strcmp(d, "animation_ms")) {
         bool batt = !strcmp(d, "effects_battery");
         int max = batt ? 100 : 1000;

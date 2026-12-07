@@ -123,6 +123,15 @@ memory copies. Default auto.
 .BR "effects yes" | no
 The theme's scanlines, glow and vignette, and the slides. Default yes.
 .TP
+.BR "effects_windows yes" | no
+With
+.B no
+(the default), effects cover deckwm's own parts (frames, bar,
+background, panels) and leave what windows show alone, apart from a
+little glow at their edges. With
+.BR yes ,
+the whole screen goes under them, like an old CRT.
+.TP
 .BI "effects_battery " percent
 Effects go off by themselves below this battery level and come back on
 the charger; 0 = never. Default 20.
