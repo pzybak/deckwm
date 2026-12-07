@@ -30,6 +30,14 @@ font_size 9
 #   font Terminus
 
 bindsym $mod+Return exec $term
+
+# The deck console: type to find apps and open windows, Enter to open or
+# jump. Start with : for deckwm commands, ! for shell commands. Scripts
+# can use it like dmenu:  ls | deckwm-msg console dmenu -p "file:"
+bindsym $mod+d console
+# Size: a percentage of the screen or pixels, and how many result rows.
+console width 50%
+console rows 8
 bindsym $mod+Shift+q kill
 bindsym $mod+Shift+c reload
 bindsym $mod+Shift+e exit

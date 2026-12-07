@@ -53,6 +53,7 @@ struct client {
     bool no_decor;              /* _MOTIF_WM_HINTS asked for none */
     uint32_t bypass;            /* _NET_WM_BYPASS_COMPOSITOR: 0 any, 1 yes, 2 never */
     pid_t pid;                  /* 0 if unknown */
+    uint64_t focus_stamp;       /* when it last got focus (larger = later) */
     struct proc_stats stats;    /* CPU, memory, disk for the frame */
 };
 

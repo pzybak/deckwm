@@ -1,6 +1,7 @@
 #include "comp.h"
 #include "atoms.h"
 #include "config.h"
+#include "deck.h"
 #include "deco.h"
 #include "fx.h"
 #include "json.h"
@@ -115,6 +116,7 @@ static struct {
         double start;
     } tr;
     struct loop_timer *anim_timer;
+    double ov_start;            /* deck console slide-in start, 0 = none */
     double hold;                /* tests: freeze animations at this progress, <0 = off */
     bool sync_timing;           /* DECKWM_FRAME_TIMING: glFinish so times include the GPU */
 } comp = { .alpha = 1.0f, .hold = -1 };
@@ -771,6 +773,10 @@ static void restack(struct cwin *w, xcb_window_t above)
 static xcb_window_t bypass_candidate(void)
 {
     struct cwin *w;
+    /* The console is drawn by us, so it needs compositing even over
+     * a fullscreen game or video. */
+    if (deck_is_open())
+        return XCB_NONE;
     list_for_each_reverse(w, &comp.stack, link) {
         if (!w->mapped || w->input_only)
             continue;
@@ -1188,6 +1194,34 @@ static void draw_cwin(struct cwin *w)
     comp.alpha = a;
 }
 
+static void anim_wake(bool on);
+
+/* The deck console, over everything, sliding down from under the bar. */
+static void draw_overlay(void)
+{
+    struct font *f;
+    struct rect r, clip;
+    const struct deco *d = deck_ops(&f, &r, &clip);
+    if (!d || !f)
+        return;
+    double e = comp.ov_start > 0 ? fx_ease(anim_t(comp.ov_start)) : 1;
+    comp.shift_y = (float)(-(r.y + r.h - clip.y) * (1 - e));
+    scissor(clip);
+    draw_ops(d, f);
+    glDisable(GL_SCISSOR_TEST);
+    comp.shift_y = 0;
+}
+
+void comp_overlay_opened(void)
+{
+    if (!comp.active)
+        return;
+    comp.ov_start = anim_ms() > 0 ? now_ms() : 0;
+    comp.need_render = true;
+    if (comp.ov_start > 0)
+        anim_wake(true);
+}
+
 /* Background, bars and windows. During a node switch the switching
  * output's work area shows the old picture and the new node side by
  * side, both moved along the direction of travel. */
@@ -1199,6 +1233,7 @@ static void draw_scene(void)
     if (!comp.tr.active) {
         list_for_each(w, &comp.stack, link)
             draw_cwin(w);
+        draw_overlay();
         return;
     }
     double e = fx_ease(anim_t(comp.tr.start));
@@ -1235,6 +1270,7 @@ static void draw_scene(void)
     list_for_each(w, &comp.stack, link)
         if (!slides_with_node(w))
             draw_cwin(w);
+    draw_overlay();
 }
 
 /* Glow source: the scene at a quarter size, blurred. Returns its texture
@@ -1330,6 +1366,12 @@ static bool want_post(void)
 static bool animations_step(void)
 {
     bool running = false;
+    if (comp.ov_start > 0) {
+        if (!deck_is_open() || anim_t(comp.ov_start) >= 1)
+            comp.ov_start = 0;
+        else
+            running = true;
+    }
     if (comp.tr.active) {
         if (!output_exists(comp.tr.out) || anim_t(comp.tr.start) >= 1)
             comp.tr.active = false;

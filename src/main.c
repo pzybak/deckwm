@@ -1,4 +1,5 @@
 #include "config.h"
+#include "deck.h"
 #include "ipc.h"
 #include "log.h"
 #include "loop.h"
@@ -115,6 +116,7 @@ int main(int argc, char **argv)
         wm_fini();
         return EXIT_FAILURE;
     }
+    ipc_set_gone_hook(deck_ipc_gone);
     if (ipc_init(wm.loop, getenv("DISPLAY"), query_handle_ipc) < 0) {
         wm_fini();
         return EXIT_FAILURE;

@@ -5,6 +5,8 @@
 
 #define DECKWM_ATOMS(X)                 \
     X(UTF8_STRING)                      \
+    X(CLIPBOARD)                        \
+    X(_DECKWM_PASTE)                    \
     X(WM_PROTOCOLS)                     \
     X(WM_DELETE_WINDOW)                 \
     X(WM_TAKE_FOCUS)                    \

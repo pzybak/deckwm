@@ -4,6 +4,7 @@
 #include "commands.h"
 #include "comp.h"
 #include "config.h"
+#include "deck.h"
 #include "floating.h"
 #include "keys.h"
 #include "log.h"
@@ -344,8 +345,11 @@ static void set_active_window(xcb_window_t w)
 void wm_focus(struct client *c)
 {
     struct client *old = wm.focus;
+    static uint64_t focus_clock;
     wm.focus = c;
     wm.focus_con = NULL;
+    if (c)
+        c->focus_stamp = ++focus_clock;
     if (c && c->con)
         tree_focus(c->con);
     if (c && c->node)
@@ -1121,6 +1125,11 @@ static void on_enter_notify(const xcb_enter_notify_event_t *ev)
 static void on_button_press(const xcb_button_press_event_t *ev)
 {
     wm.last_time = ev->time;
+    if (deck_is_open()) {
+        deck_button(ev);
+        xcb_allow_events(wm.conn, XCB_ALLOW_ASYNC_POINTER, ev->time);
+        return;
+    }
     struct client *c = client_find(ev->event);
     if (!c)
         c = client_find_frame(ev->event);
@@ -1138,6 +1147,12 @@ static void on_button_press(const xcb_button_press_event_t *ev)
 static void on_key(const xcb_key_press_event_t *ev, bool release)
 {
     wm.last_time = ev->time;
+    /* The open console has the keyboard to itself. */
+    if (deck_is_open()) {
+        if (!release)
+            deck_key(ev);
+        return;
+    }
     const char *cmd = keys_match(wm.config, ev->detail, ev->state, release);
     if (!cmd)
         return;
@@ -1181,6 +1196,7 @@ static void handle_event(xcb_generic_event_t *ev)
     case XCB_DESTROY_NOTIFY: on_destroy_notify((void *)ev); break;
     case XCB_PROPERTY_NOTIFY: on_property_notify((void *)ev); break;
     case XCB_CLIENT_MESSAGE: on_client_message((void *)ev); break;
+    case XCB_SELECTION_NOTIFY: deck_selection_notify((void *)ev); break;
     default: break;
     }
 }
@@ -1485,6 +1501,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
 
 void wm_fini(void)
 {
+    deck_fini();
     comp_fini();
     if (wm.conn && !xcb_connection_has_error(wm.conn)) {
         /* Give every window back to the root, mapped, at its position. */

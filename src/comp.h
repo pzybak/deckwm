@@ -56,6 +56,9 @@ void comp_node_transition(struct output *o, int dx, int dy);
 void comp_slide_window(xcb_window_t win, int dx, int dy, int clip_x, int clip_y, int clip_w,
                        int clip_h, bool fade, bool out);
 
+/* The deck console just opened: slide it in. */
+void comp_overlay_opened(void);
+
 /* For :diag and IPC. */
 void comp_dump(struct json_writer *w);
 /* Render a frame and save it as a binary PPM (for tests and bug

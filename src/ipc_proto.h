@@ -26,6 +26,10 @@ enum ipc_type {
     IPC_GET_STATUS = 4,
     IPC_GET_VERSION = 5,
     IPC_GET_DIAG = 6,
+    /* dmenu: payload {"prompt": S, "items": [S...]}; the reply comes once
+     * the user picks: {"success": true, "selection": S}, or success false
+     * when cancelled. */
+    IPC_DMENU = 7,
     IPC_TYPE_COUNT
 };
 

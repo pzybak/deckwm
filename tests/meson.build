@@ -12,6 +12,8 @@ unit_tests = {
   'status' : files('unit/test_status.c'),
   'bar' : files('unit/test_bar.c'),
   'fx' : files('unit/test_fx.c'),
+  'console' : files('unit/test_console.c'),
+  'desktop' : files('unit/test_desktop.c'),
 }
 
 lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'
@@ -56,6 +58,7 @@ if get_option('integration_tests') and xvfb.found()
     'status',
     'bar',
     'effects',
+    'console',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,
