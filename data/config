@@ -1,0 +1,27 @@
+# deckwm config
+#
+# Lines look like i3's. Copy this file to ~/.config/deckwm/config and edit
+# it, or run deckwm-setup. Reload with $mod+Shift+c.
+#
+#   set $name value        define a variable
+#   bindsym MODS+KEY CMD   run CMD on a key press (--release for release)
+#   bindcode MODS+CODE CMD same, by keycode
+#   exec CMD               run CMD once at login
+#   exec_always CMD        run CMD at login and after every reload
+#   include PATH           read another file (globs allowed)
+
+set $mod Mod4
+
+# deckwm-terminal picks $TERMINAL, then kitty, alacritty, wezterm, st,
+# urxvt or xterm, whichever is installed.
+set $term deckwm-terminal
+
+# Node cap: the grid can grow to this many columns and rows.
+grid.max 8x6
+
+theme phosphor-green
+
+bindsym $mod+Return exec $term
+bindsym $mod+Shift+q kill
+bindsym $mod+Shift+c reload
+bindsym $mod+Shift+e exit

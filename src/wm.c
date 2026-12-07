@@ -1,13 +1,20 @@
 #include "wm.h"
 #include "atoms.h"
+#include "commands.h"
+#include "config.h"
+#include "keys.h"
 #include "log.h"
+#include "spawn.h"
 
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <xcb/xcb_icccm.h>
 
 struct wm wm;
+
+extern const char deckwm_default_config[];
 
 /* ICCCM WM_STATE values. */
 enum { WM_STATE_WITHDRAWN = 0, WM_STATE_NORMAL = 1, WM_STATE_ICONIC = 3 };
@@ -24,10 +31,10 @@ static void log_x_error(const xcb_generic_error_t *e)
 {
     const char *req = e->major_code < sizeof request_names / sizeof *request_names
                           ? request_names[e->major_code] : NULL;
-    /* BadWindow (3) and BadDrawable (9) are normal races with clients that
-     * just went away. */
-    enum log_level lvl = (e->error_code == 3 || e->error_code == 9) ? LOG_DEBUG
-                                                                    : LOG_WARN;
+    /* BadWindow (3), BadMatch (8) and BadDrawable (9) are normal races with
+     * clients that just went away. */
+    enum log_level lvl = (e->error_code == 3 || e->error_code == 8 ||
+                          e->error_code == 9) ? LOG_DEBUG : LOG_WARN;
     log_msg(lvl, "X error %u on request %s (%u.%u), resource 0x%x",
             e->error_code, req ? req : "?", e->major_code, e->minor_code,
             e->resource_id);
@@ -42,11 +49,69 @@ struct client *wm_find_client(xcb_window_t win)
     return NULL;
 }
 
+/* ---------- client properties ---------- */
+
 static void set_wm_state(xcb_window_t win, uint32_t state)
 {
     uint32_t data[2] = { state, XCB_NONE };
     xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, win, atoms.WM_STATE,
                         atoms.WM_STATE, 32, 2, data);
+}
+
+static char *get_string_prop(xcb_window_t win, xcb_atom_t prop, xcb_atom_t type)
+{
+    xcb_get_property_reply_t *r = xcb_get_property_reply(
+        wm.conn, xcb_get_property(wm.conn, 0, win, prop, type, 0, 1024), NULL);
+    if (!r)
+        return NULL;
+    char *s = NULL;
+    int len = xcb_get_property_value_length(r);
+    if (r->type != XCB_NONE && len > 0)
+        s = strndup(xcb_get_property_value(r), (size_t)len);
+    free(r);
+    return s;
+}
+
+static void update_title(struct client *c)
+{
+    char *t = get_string_prop(c->win, atoms._NET_WM_NAME, atoms.UTF8_STRING);
+    if (!t)
+        t = get_string_prop(c->win, XCB_ATOM_WM_NAME, XCB_GET_PROPERTY_TYPE_ANY);
+    free(c->title);
+    c->title = t ? t : strdup("");
+}
+
+static void update_class(struct client *c)
+{
+    xcb_icccm_get_wm_class_reply_t r;
+    free(c->instance);
+    free(c->class);
+    if (xcb_icccm_get_wm_class_reply(wm.conn, xcb_icccm_get_wm_class(wm.conn, c->win),
+                                     &r, NULL)) {
+        c->instance = strdup(r.instance_name ? r.instance_name : "");
+        c->class = strdup(r.class_name ? r.class_name : "");
+        xcb_icccm_get_wm_class_reply_wipe(&r);
+    } else {
+        c->instance = strdup("");
+        c->class = strdup("");
+    }
+}
+
+static void update_protocols(struct client *c)
+{
+    xcb_icccm_get_wm_protocols_reply_t r;
+    c->can_delete = c->can_take_focus = false;
+    if (!xcb_icccm_get_wm_protocols_reply(
+            wm.conn, xcb_icccm_get_wm_protocols(wm.conn, c->win, atoms.WM_PROTOCOLS),
+            &r, NULL))
+        return;
+    for (uint32_t i = 0; i < r.atoms_len; i++) {
+        if (r.atoms[i] == atoms.WM_DELETE_WINDOW)
+            c->can_delete = true;
+        else if (r.atoms[i] == atoms.WM_TAKE_FOCUS)
+            c->can_take_focus = true;
+    }
+    xcb_icccm_get_wm_protocols_reply_wipe(&r);
 }
 
 static void update_client_list(void)
@@ -62,6 +127,18 @@ static void update_client_list(void)
                         atoms._NET_CLIENT_LIST, XCB_ATOM_WINDOW, 32,
                         (uint32_t)n, wins);
     free(wins);
+}
+
+static void send_protocol(xcb_window_t win, xcb_atom_t proto)
+{
+    xcb_client_message_event_t ev = {
+        .response_type = XCB_CLIENT_MESSAGE,
+        .format = 32,
+        .window = win,
+        .type = atoms.WM_PROTOCOLS,
+        .data.data32 = { proto, wm.last_time },
+    };
+    xcb_send_event(wm.conn, 0, win, XCB_EVENT_MASK_NO_EVENT, (const char *)&ev);
 }
 
 static void send_configure_notify(const struct client *c)
@@ -93,9 +170,42 @@ static void client_place(struct client *c, int x, int y, int w, int h)
                          XCB_CONFIG_WINDOW_BORDER_WIDTH, v);
 }
 
+/* ---------- focus and closing ---------- */
+
+void wm_focus(struct client *c)
+{
+    wm.focus = c;
+    if (!c) {
+        xcb_set_input_focus(wm.conn, XCB_INPUT_FOCUS_POINTER_ROOT, wm.check_win,
+                            XCB_CURRENT_TIME);
+        xcb_window_t none = XCB_NONE;
+        xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                            atoms._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, 32, 1, &none);
+        return;
+    }
+    xcb_set_input_focus(wm.conn, XCB_INPUT_FOCUS_POINTER_ROOT, c->win, XCB_CURRENT_TIME);
+    if (c->can_take_focus)
+        send_protocol(c->win, atoms.WM_TAKE_FOCUS);
+    xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
+                        atoms._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, 32, 1, &c->win);
+}
+
+void wm_close_client(struct client *c, bool force)
+{
+    if (c->can_delete && !force) {
+        log_debug("asking 0x%08x to close", c->win);
+        send_protocol(c->win, atoms.WM_DELETE_WINDOW);
+    } else {
+        log_debug("killing client of 0x%08x", c->win);
+        xcb_kill_client(wm.conn, c->win);
+    }
+}
+
+/* ---------- manage / unmanage ---------- */
+
 static void manage(xcb_window_t win)
 {
-    if (wm_find_client(win))
+    if (wm_find_client(win) || win == wm.check_win)
         return;
     xcb_get_window_attributes_reply_t *attr = xcb_get_window_attributes_reply(
         wm.conn, xcb_get_window_attributes(wm.conn, win), NULL);
@@ -118,14 +228,24 @@ static void manage(xcb_window_t win)
                     XCB_EVENT_MASK_PROPERTY_CHANGE |
                     XCB_EVENT_MASK_ENTER_WINDOW;
     xcb_change_window_attributes(wm.conn, win, XCB_CW_EVENT_MASK, &mask);
+    update_class(c);
+    update_title(c);
+    update_protocols(c);
 
     client_place(c, 0, 0, wm.screen->width_in_pixels, wm.screen->height_in_pixels);
     xcb_map_window(wm.conn, win);
     set_wm_state(win, WM_STATE_NORMAL);
-    xcb_set_input_focus(wm.conn, XCB_INPUT_FOCUS_POINTER_ROOT, win,
-                        XCB_CURRENT_TIME);
+    wm_focus(c);
     update_client_list();
-    log_debug("managed 0x%08x", win);
+    log_debug("managed 0x%08x class=%s", win, c->class);
+}
+
+static void client_free(struct client *c)
+{
+    free(c->instance);
+    free(c->class);
+    free(c->title);
+    free(c);
 }
 
 static void unmanage(struct client *c, bool destroyed)
@@ -134,9 +254,16 @@ static void unmanage(struct client *c, bool destroyed)
     if (!destroyed)
         set_wm_state(c->win, WM_STATE_WITHDRAWN);
     list_remove(&c->link);
-    free(c);
+    if (wm.focus == c) {
+        struct client *next = list_empty(&wm.clients)
+            ? NULL : container_of(wm.clients.prev, struct client, link);
+        wm_focus(next);
+    }
+    client_free(c);
     update_client_list();
 }
+
+/* ---------- event handlers ---------- */
 
 static void on_map_request(const xcb_map_request_event_t *ev)
 {
@@ -191,11 +318,51 @@ static void on_destroy_notify(const xcb_destroy_notify_event_t *ev)
         unmanage(c, true);
 }
 
+static void on_property_notify(const xcb_property_notify_event_t *ev)
+{
+    wm.last_time = ev->time;
+    struct client *c = wm_find_client(ev->window);
+    if (!c)
+        return;
+    if (ev->atom == atoms._NET_WM_NAME || ev->atom == XCB_ATOM_WM_NAME)
+        update_title(c);
+    else if (ev->atom == XCB_ATOM_WM_CLASS)
+        update_class(c);
+    else if (ev->atom == atoms.WM_PROTOCOLS)
+        update_protocols(c);
+}
+
+static void on_key(const xcb_key_press_event_t *ev, bool release)
+{
+    wm.last_time = ev->time;
+    const char *cmd = keys_match(wm.config, ev->detail, ev->state, release);
+    if (!cmd)
+        return;
+    log_debug("key %u state 0x%x%s: %s", ev->detail, ev->state,
+              release ? " (release)" : "", cmd);
+    char *err = NULL;
+    if (!cmd_run(cmd, &err)) {
+        log_warn("binding \"%s\" failed: %s", cmd, err ? err : "?");
+        free(err);
+    }
+}
+
 static void handle_event(xcb_generic_event_t *ev)
 {
-    switch (ev->response_type & ~0x80) {
+    uint8_t type = ev->response_type & ~0x80;
+    if (type == keys_xkb_event_base() && type != 0) {
+        keys_handle_xkb_event(ev, wm.config);
+        return;
+    }
+    switch (type) {
     case 0:
         log_x_error((xcb_generic_error_t *)ev);
+        break;
+    case XCB_KEY_PRESS:
+        on_key((xcb_key_press_event_t *)ev, false);
+        break;
+    case XCB_KEY_RELEASE:
+        on_key((xcb_key_press_event_t *)ev, true);
         break;
     case XCB_MAP_REQUEST:
         on_map_request((xcb_map_request_event_t *)ev);
@@ -208,6 +375,9 @@ static void handle_event(xcb_generic_event_t *ev)
         break;
     case XCB_DESTROY_NOTIFY:
         on_destroy_notify((xcb_destroy_notify_event_t *)ev);
+        break;
+    case XCB_PROPERTY_NOTIFY:
+        on_property_notify((xcb_property_notify_event_t *)ev);
         break;
     default:
         break;
@@ -243,6 +413,58 @@ static void x_readable(void *data, int fd, short revents)
     }
 }
 
+/* ---------- config ---------- */
+
+static bool check_command(const char *command, char **err)
+{
+    return cmd_check(command, err);
+}
+
+struct config *wm_load_config(const char *path)
+{
+    config_set_command_check(check_command);
+    char *found = NULL;
+    if (!path)
+        path = found = config_find();
+    struct config *cfg;
+    if (path) {
+        log_info("loading config %s", path);
+        cfg = config_load_file(path);
+    } else {
+        log_info("no config file found, using the built-in default");
+        cfg = config_load_string(deckwm_default_config, "<built-in config>");
+    }
+    free(found);
+    if (!cfg)
+        return NULL;
+    for (size_t i = 0; i < cfg->nerrors; i++)
+        log_warn("%s:%d: %s", cfg->errors[i].file, cfg->errors[i].line,
+                 cfg->errors[i].msg);
+    return cfg;
+}
+
+static void run_execs(char **cmds, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        spawn_shell(cmds[i]);
+}
+
+void wm_reload(void)
+{
+    struct config *cfg = wm_load_config(wm.config_path);
+    if (!cfg) {
+        log_error("reload: out of memory, keeping the old config");
+        return;
+    }
+    keys_grab(cfg);
+    config_free(wm.config);
+    wm.config = cfg;
+    run_execs(cfg->exec_always, cfg->nexec_always);
+    log_info("config reloaded (%zu bindings, %zu errors)", cfg->nbindings, cfg->nerrors);
+}
+
+/* ---------- setup ---------- */
+
 static int become_wm(void)
 {
     uint32_t mask = XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT |
@@ -267,6 +489,7 @@ static void setup_ewmh_check(void)
     xcb_create_window(wm.conn, XCB_COPY_FROM_PARENT, wm.check_win, wm.root,
                       -1, -1, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY,
                       XCB_COPY_FROM_PARENT, 0, NULL);
+    xcb_map_window(wm.conn, wm.check_win);
     xcb_window_t targets[2] = { wm.root, wm.check_win };
     for (int i = 0; i < 2; i++)
         xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, targets[i],
@@ -278,7 +501,7 @@ static void setup_ewmh_check(void)
 
     xcb_atom_t supported[] = {
         atoms._NET_SUPPORTED, atoms._NET_SUPPORTING_WM_CHECK,
-        atoms._NET_WM_NAME, atoms._NET_CLIENT_LIST,
+        atoms._NET_WM_NAME, atoms._NET_CLIENT_LIST, atoms._NET_ACTIVE_WINDOW,
     };
     xcb_change_property(wm.conn, XCB_PROP_MODE_REPLACE, wm.root,
                         atoms._NET_SUPPORTED, XCB_ATOM_ATOM, 32,
@@ -310,9 +533,10 @@ static void adopt_existing(void)
     free(tree);
 }
 
-int wm_init(const char *display)
+int wm_init(const char *display, const char *config_path)
 {
     list_init(&wm.clients);
+    wm.config_path = config_path;
     int screen_num;
     wm.conn = xcb_connect(display, &screen_num);
     if (xcb_connection_has_error(wm.conn)) {
@@ -335,16 +559,26 @@ int wm_init(const char *display)
         log_error("failed to intern atoms");
         return -1;
     }
+    if (keys_init(wm.conn, wm.root) < 0)
+        return -1;
+
+    wm.loop = loop_create();
+    if (!wm.loop) {
+        log_error("out of memory");
+        return -1;
+    }
+    wm.config = wm_load_config(config_path);
+    if (!wm.config)
+        return -1;
 
     xcb_grab_server(wm.conn);
     setup_ewmh_check();
     adopt_existing();
     xcb_ungrab_server(wm.conn);
+    keys_grab(wm.config);
     xcb_flush(wm.conn);
 
-    wm.loop = loop_create();
-    if (!wm.loop ||
-        loop_add_fd(wm.loop, xcb_get_file_descriptor(wm.conn), POLLIN,
+    if (loop_add_fd(wm.loop, xcb_get_file_descriptor(wm.conn), POLLIN,
                     x_readable, NULL) < 0 ||
         loop_add_prepare(wm.loop, x_prepare, NULL) < 0) {
         log_error("failed to set up event loop");
@@ -353,16 +587,21 @@ int wm_init(const char *display)
     return 0;
 }
 
+void wm_run_autostart(void)
+{
+    run_execs(wm.config->exec, wm.config->nexec);
+    run_execs(wm.config->exec_always, wm.config->nexec_always);
+}
+
 void wm_fini(void)
 {
     if (wm.conn && !xcb_connection_has_error(wm.conn)) {
-        /* Leave windows in a sane state for the next WM: mapped, and
-         * without our properties on the root. */
         struct client *c, *tmp;
         list_for_each_safe(c, tmp, &wm.clients, link) {
             list_remove(&c->link);
-            free(c);
+            client_free(c);
         }
+        xcb_ungrab_key(wm.conn, XCB_GRAB_ANY, wm.root, XCB_MOD_MASK_ANY);
         if (wm.check_win) {
             xcb_destroy_window(wm.conn, wm.check_win);
             xcb_delete_property(wm.conn, wm.root, atoms._NET_SUPPORTING_WM_CHECK);
@@ -371,6 +610,8 @@ void wm_fini(void)
                             XCB_INPUT_FOCUS_POINTER_ROOT, XCB_CURRENT_TIME);
         xcb_flush(wm.conn);
     }
+    keys_fini();
+    config_free(wm.config);
     if (wm.conn)
         xcb_disconnect(wm.conn);
     loop_destroy(wm.loop);

@@ -1,0 +1,576 @@
+#include "config.h"
+#include "buf.h"
+#include "words.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <glob.h>
+#include <libgen.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <xkbcommon/xkbcommon.h>
+
+#define MAX_INCLUDE_DEPTH 10
+
+static config_command_check command_check;
+
+void config_set_command_check(config_command_check fn)
+{
+    command_check = fn;
+}
+
+struct parse_ctx {
+    struct config *cfg;
+    const char *file;
+    int line;
+    int depth;
+    char **seen;            /* files already included, to stop loops */
+    size_t nseen;
+};
+
+static void add_error(struct parse_ctx *p, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+
+static void add_error(struct parse_ctx *p, const char *fmt, ...)
+{
+    struct config *c = p->cfg;
+    struct config_error *e = realloc(c->errors, (c->nerrors + 1) * sizeof *e);
+    if (!e)
+        return;
+    c->errors = e;
+    struct buf b = BUF_INIT;
+    va_list ap;
+    va_start(ap, fmt);
+    char tmp[512];
+    vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    buf_puts(&b, tmp);
+    c->errors[c->nerrors++] = (struct config_error){
+        .file = strdup(p->file), .line = p->line, .msg = buf_steal(&b),
+    };
+}
+
+static bool push_str(char ***arr, size_t *n, const char *s)
+{
+    char **a = realloc(*arr, (*n + 1) * sizeof *a);
+    if (!a)
+        return false;
+    *arr = a;
+    a[*n] = strdup(s);
+    if (!a[*n])
+        return false;
+    (*n)++;
+    return true;
+}
+
+/* ---------- variables ---------- */
+
+static void var_set(struct config *c, const char *name, const char *value)
+{
+    for (size_t i = 0; i < c->nvars; i++) {
+        if (!strcmp(c->vars[i].name, name)) {
+            free(c->vars[i].value);
+            c->vars[i].value = strdup(value);
+            return;
+        }
+    }
+    struct config_var *v = realloc(c->vars, (c->nvars + 1) * sizeof *v);
+    if (!v)
+        return;
+    c->vars = v;
+    c->vars[c->nvars++] = (struct config_var){ strdup(name), strdup(value) };
+}
+
+/* Replace $name with its value wherever a defined variable matches,
+ * preferring the longest name. Unknown $words are left alone so they reach
+ * the shell in exec lines. */
+static char *substitute(const struct config *c, const char *s)
+{
+    struct buf b = BUF_INIT;
+    while (*s) {
+        if (*s == '$') {
+            size_t best = 0;
+            const char *val = NULL;
+            for (size_t i = 0; i < c->nvars; i++) {
+                size_t n = strlen(c->vars[i].name);
+                if (n > best && !strncmp(s, c->vars[i].name, n)) {
+                    best = n;
+                    val = c->vars[i].value;
+                }
+            }
+            if (val) {
+                buf_puts(&b, val);
+                s += best;
+                continue;
+            }
+        }
+        buf_putc(&b, *s++);
+    }
+    char *out = buf_steal(&b);
+    return out ? out : strdup("");
+}
+
+/* ---------- keys ---------- */
+
+static const struct {
+    const char *name;
+    uint16_t mask;
+} modifier_names[] = {
+    { "Shift", MOD_SHIFT }, { "Lock", MOD_LOCK },
+    { "Control", MOD_CONTROL }, { "Ctrl", MOD_CONTROL },
+    { "Mod1", MOD_1 }, { "Alt", MOD_1 },
+    { "Mod2", MOD_2 }, { "Mod3", MOD_3 },
+    { "Mod4", MOD_4 }, { "Super", MOD_4 },
+    { "Mod5", MOD_5 },
+};
+
+bool config_parse_keyspec(const char *spec, uint16_t *mods, const char **key,
+                          size_t *keylen)
+{
+    *mods = 0;
+    const char *p = spec;
+    for (;;) {
+        const char *plus = strchr(p, '+');
+        /* A trailing "+" alone is the key "plus" written literally. */
+        if (!plus || plus[1] == '\0') {
+            *key = p;
+            *keylen = strlen(p);
+            return *keylen > 0;
+        }
+        size_t n = (size_t)(plus - p);
+        bool found = false;
+        for (size_t i = 0; i < sizeof modifier_names / sizeof *modifier_names; i++) {
+            if (strlen(modifier_names[i].name) == n &&
+                !strncasecmp(p, modifier_names[i].name, n)) {
+                *mods |= modifier_names[i].mask;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            *key = p;
+            *keylen = n;
+            return false;
+        }
+        p = plus + 1;
+    }
+}
+
+static void add_binding(struct parse_ctx *p, struct words *w, bool by_code)
+{
+    int i = 1;
+    bool release = false;
+    while (i < w->n && w->v[i][0] == '-' && w->v[i][1] == '-') {
+        if (!strcmp(w->v[i], "--release"))
+            release = true;
+        else if (strcmp(w->v[i], "--no-startup-id") &&
+                 strcmp(w->v[i], "--whole-window"))
+            add_error(p, "unknown option %s", w->v[i]);
+        i++;
+    }
+    if (i + 1 >= w->n) {
+        add_error(p, "%s needs a key and a command", w->v[0]);
+        return;
+    }
+    const char *spec = w->v[i];
+    uint16_t mods;
+    const char *key;
+    size_t keylen;
+    if (!config_parse_keyspec(spec, &mods, &key, &keylen)) {
+        add_error(p, "unknown modifier \"%.*s\" in %s", (int)keylen, key, spec);
+        return;
+    }
+
+    struct binding b = { .release = release, .mods = mods, .by_code = by_code };
+    char keyname[64];
+    if (keylen >= sizeof keyname) {
+        add_error(p, "key name too long in %s", spec);
+        return;
+    }
+    memcpy(keyname, key, keylen);
+    keyname[keylen] = '\0';
+    if (by_code) {
+        char *end;
+        long code = strtol(keyname, &end, 10);
+        if (*end || code < 8 || code > 255) {
+            add_error(p, "bad keycode %s (must be 8-255)", keyname);
+            return;
+        }
+        b.keycode = (uint8_t)code;
+    } else {
+        xkb_keysym_t sym = xkb_keysym_from_name(keyname, XKB_KEYSYM_NO_FLAGS);
+        if (sym == XKB_KEY_NoSymbol)
+            sym = xkb_keysym_from_name(keyname, XKB_KEYSYM_CASE_INSENSITIVE);
+        if (sym == XKB_KEY_NoSymbol) {
+            add_error(p, "unknown key \"%s\"", keyname);
+            return;
+        }
+        b.keysym = sym;
+    }
+
+    const char *cmd = words_rest(w, i + 1);
+    if (command_check) {
+        char *err = NULL;
+        if (!command_check(cmd, &err)) {
+            add_error(p, "%s: %s", spec, err ? err : "invalid command");
+            free(err);
+            return;
+        }
+        free(err);
+    }
+
+    struct config *c = p->cfg;
+    struct binding *nb = realloc(c->bindings, (c->nbindings + 1) * sizeof *nb);
+    if (!nb)
+        return;
+    c->bindings = nb;
+    b.command = strdup(cmd);
+    b.file = strdup(p->file);
+    b.line = p->line;
+
+    /* A later binding for the same key replaces the earlier one. */
+    for (size_t k = 0; k < c->nbindings; k++) {
+        struct binding *o = &c->bindings[k];
+        if (o->by_code == b.by_code && o->keysym == b.keysym &&
+            o->keycode == b.keycode && o->mods == b.mods && o->release == b.release) {
+            free(o->command);
+            free(o->file);
+            *o = b;
+            return;
+        }
+    }
+    c->bindings[c->nbindings++] = b;
+}
+
+/* ---------- directives ---------- */
+
+static bool parse_file(struct parse_ctx *p, const char *path);
+static void parse_text(struct parse_ctx *p, const char *text);
+
+static void do_include(struct parse_ctx *p, const char *pattern)
+{
+    if (p->depth >= MAX_INCLUDE_DEPTH) {
+        add_error(p, "include nested too deeply");
+        return;
+    }
+    char full[4096];
+    if (pattern[0] != '/' && pattern[0] != '~') {
+        char *dup = strdup(p->file);
+        snprintf(full, sizeof full, "%s/%s", dirname(dup), pattern);
+        free(dup);
+    } else {
+        snprintf(full, sizeof full, "%s", pattern);
+    }
+    glob_t g;
+    int rc = glob(full, GLOB_TILDE | GLOB_NOCHECK, NULL, &g);
+    if (rc != 0) {
+        add_error(p, "include %s: no match", pattern);
+        return;
+    }
+    const char *saved_file = p->file;
+    int saved_line = p->line;
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        p->depth++;
+        bool ok = parse_file(p, g.gl_pathv[i]);
+        p->depth--;
+        p->file = saved_file;
+        p->line = saved_line;
+        if (!ok && strchr(pattern, '*') == NULL)
+            add_error(p, "include %s: %s", g.gl_pathv[i], strerror(errno));
+    }
+    globfree(&g);
+}
+
+static void parse_grid_max(struct parse_ctx *p, const char *v)
+{
+    int cols, rows;
+    char extra;
+    if (sscanf(v, "%dx%d%c", &cols, &rows, &extra) != 2 || cols < 1 || rows < 1 ||
+        cols > 64 || rows > 64) {
+        add_error(p, "grid.max must look like 8x6 (1-64 each), got \"%s\"", v);
+        return;
+    }
+    p->cfg->grid_cols = cols;
+    p->cfg->grid_rows = rows;
+}
+
+static void parse_line(struct parse_ctx *p, const char *raw)
+{
+    struct config *c = p->cfg;
+    const char *s = raw;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    if (!*s || *s == '#')
+        return;
+
+    /* `set` defines a variable; its value may use earlier variables. */
+    if (!strncmp(s, "set ", 4) || !strncmp(s, "set\t", 4)) {
+        const char *q = s + 4;
+        while (*q == ' ' || *q == '\t')
+            q++;
+        size_t n = strcspn(q, " \t");
+        if (q[0] != '$' || n < 2) {
+            add_error(p, "set needs a $name and a value");
+            return;
+        }
+        char name[128];
+        if (n >= sizeof name) {
+            add_error(p, "variable name too long");
+            return;
+        }
+        memcpy(name, q, n);
+        name[n] = '\0';
+        q += n;
+        while (*q == ' ' || *q == '\t')
+            q++;
+        char *val = substitute(c, q);
+        size_t vl = strlen(val);
+        while (vl && (val[vl - 1] == ' ' || val[vl - 1] == '\t'))
+            val[--vl] = '\0';
+        var_set(c, name, val);
+        free(val);
+        return;
+    }
+
+    char *line = substitute(c, s);
+    struct words w;
+    const char *err = NULL;
+    if (!words_split(line, (size_t)-1, &w, &err)) {
+        add_error(p, "%s", err);
+        words_free(&w);
+        free(line);
+        return;
+    }
+    const char *d = w.v[0];
+
+    if (!strcmp(d, "bindsym")) {
+        add_binding(p, &w, false);
+    } else if (!strcmp(d, "bindcode")) {
+        add_binding(p, &w, true);
+    } else if (!strcmp(d, "exec") || !strcmp(d, "exec_always")) {
+        int i = 1;
+        if (i < w.n && !strcmp(w.v[i], "--no-startup-id"))
+            i++;
+        if (i >= w.n) {
+            add_error(p, "%s needs a command", d);
+        } else if (!strcmp(d, "exec")) {
+            push_str(&c->exec, &c->nexec, words_rest(&w, i));
+        } else {
+            push_str(&c->exec_always, &c->nexec_always, words_rest(&w, i));
+        }
+    } else if (!strcmp(d, "include")) {
+        if (w.n != 2)
+            add_error(p, "include needs one path");
+        else
+            do_include(p, w.v[1]);
+    } else if (!strcmp(d, "grid.max")) {
+        if (w.n != 2)
+            add_error(p, "grid.max needs one value like 8x6");
+        else
+            parse_grid_max(p, w.v[1]);
+    } else if (!strcmp(d, "theme")) {
+        if (w.n != 2) {
+            add_error(p, "theme needs one name");
+        } else {
+            free(c->theme);
+            c->theme = strdup(w.v[1]);
+        }
+    } else {
+        add_error(p, "unknown directive \"%s\"", d);
+    }
+    words_free(&w);
+    free(line);
+}
+
+static void parse_text(struct parse_ctx *p, const char *text)
+{
+    struct buf logical = BUF_INIT;
+    int line_no = 0, start_line = 0;
+    const char *s = text;
+    while (*s) {
+        const char *nl = strchr(s, '\n');
+        size_t n = nl ? (size_t)(nl - s) : strlen(s);
+        line_no++;
+        if (!logical.len)
+            start_line = line_no;
+        size_t m = n;
+        if (m && s[m - 1] == '\r')
+            m--;
+        /* A trailing backslash continues the line. */
+        bool cont = m && s[m - 1] == '\\';
+        buf_append(&logical, s, cont ? m - 1 : m);
+        if (!cont) {
+            p->line = start_line;
+            parse_line(p, logical.data ? logical.data : "");
+            buf_clear(&logical);
+        }
+        s += n;
+        if (*s == '\n')
+            s++;
+    }
+    if (logical.len) {
+        p->line = start_line;
+        parse_line(p, logical.data);
+    }
+    buf_free(&logical);
+}
+
+static char *read_file(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return NULL;
+    struct buf b = BUF_INIT;
+    char tmp[4096];
+    size_t n;
+    while ((n = fread(tmp, 1, sizeof tmp, f)) > 0)
+        buf_append(&b, tmp, n);
+    int err = ferror(f);
+    fclose(f);
+    if (err) {
+        buf_free(&b);
+        errno = EIO;
+        return NULL;
+    }
+    char *out = buf_steal(&b);
+    return out ? out : strdup("");
+}
+
+static bool parse_file(struct parse_ctx *p, const char *path)
+{
+    char *real = realpath(path, NULL);
+    const char *key = real ? real : path;
+    for (size_t i = 0; i < p->nseen; i++) {
+        if (!strcmp(p->seen[i], key)) {
+            add_error(p, "include loop: %s already included", path);
+            free(real);
+            return true;
+        }
+    }
+    char *text = read_file(path);
+    if (!text) {
+        int e = errno;
+        free(real);
+        errno = e;
+        return false;
+    }
+    push_str(&p->seen, &p->nseen, key);
+    free(real);
+    p->file = path;
+    parse_text(p, text);
+    free(text);
+    return true;
+}
+
+static struct config *config_new(void)
+{
+    struct config *c = calloc(1, sizeof *c);
+    if (!c)
+        return NULL;
+    c->grid_cols = 8;
+    c->grid_rows = 6;
+    c->theme = strdup("phosphor-green");
+    return c;
+}
+
+static void free_seen(struct parse_ctx *p)
+{
+    for (size_t i = 0; i < p->nseen; i++)
+        free(p->seen[i]);
+    free(p->seen);
+}
+
+struct config *config_load_file(const char *path)
+{
+    struct config *c = config_new();
+    if (!c)
+        return NULL;
+    c->path = strdup(path);
+    struct parse_ctx p = { .cfg = c, .file = path };
+    if (!parse_file(&p, path)) {
+        p.file = path;
+        p.line = 0;
+        add_error(&p, "cannot read config: %s", strerror(errno));
+    }
+    free_seen(&p);
+    return c;
+}
+
+struct config *config_load_string(const char *text, const char *name)
+{
+    struct config *c = config_new();
+    if (!c)
+        return NULL;
+    struct parse_ctx p = { .cfg = c, .file = name };
+    parse_text(&p, text);
+    free_seen(&p);
+    return c;
+}
+
+void config_free(struct config *c)
+{
+    if (!c)
+        return;
+    for (size_t i = 0; i < c->nbindings; i++) {
+        free(c->bindings[i].command);
+        free(c->bindings[i].file);
+    }
+    free(c->bindings);
+    for (size_t i = 0; i < c->nexec; i++)
+        free(c->exec[i]);
+    free(c->exec);
+    for (size_t i = 0; i < c->nexec_always; i++)
+        free(c->exec_always[i]);
+    free(c->exec_always);
+    for (size_t i = 0; i < c->nvars; i++) {
+        free(c->vars[i].name);
+        free(c->vars[i].value);
+    }
+    free(c->vars);
+    for (size_t i = 0; i < c->nerrors; i++) {
+        free(c->errors[i].file);
+        free(c->errors[i].msg);
+    }
+    free(c->errors);
+    free(c->theme);
+    free(c->path);
+    free(c);
+}
+
+static char *try_path(const char *base, const char *suffix)
+{
+    if (!base || !*base)
+        return NULL;
+    char *p = NULL;
+    if (asprintf(&p, "%s%s", base, suffix) < 0)
+        return NULL;
+    if (access(p, R_OK) == 0)
+        return p;
+    free(p);
+    return NULL;
+}
+
+char *config_find(void)
+{
+    char *p;
+    if ((p = try_path(getenv("XDG_CONFIG_HOME"), "/deckwm/config")))
+        return p;
+    if ((p = try_path(getenv("HOME"), "/.config/deckwm/config")))
+        return p;
+    const char *dirs = getenv("XDG_CONFIG_DIRS");
+    if (!dirs || !*dirs)
+        dirs = "/etc/xdg";
+    char *dup = strdup(dirs);
+    char *save = NULL;
+    for (char *d = strtok_r(dup, ":", &save); d; d = strtok_r(NULL, ":", &save)) {
+        if ((p = try_path(d, "/deckwm/config"))) {
+            free(dup);
+            return p;
+        }
+    }
+    free(dup);
+    return NULL;
+}

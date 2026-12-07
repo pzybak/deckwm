@@ -1,0 +1,85 @@
+/* Config file: i3-style plain lines.
+ *
+ * Parsing has no X dependency. Keysyms are resolved by name with
+ * xkbcommon; mapping them to keycodes happens later in keys.c.
+ */
+#ifndef DECKWM_CONFIG_H
+#define DECKWM_CONFIG_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* X core modifier masks. */
+enum {
+    MOD_SHIFT = 1 << 0, MOD_LOCK = 1 << 1, MOD_CONTROL = 1 << 2,
+    MOD_1 = 1 << 3, MOD_2 = 1 << 4, MOD_3 = 1 << 5, MOD_4 = 1 << 6,
+    MOD_5 = 1 << 7,
+};
+
+struct binding {
+    bool release;           /* fire on key release */
+    bool by_code;           /* bindcode: `keycode` is set, `keysym` is 0 */
+    uint32_t keysym;
+    uint8_t keycode;
+    uint16_t mods;
+    char *command;
+    char *file;
+    int line;
+};
+
+struct config_error {
+    char *file;
+    int line;
+    char *msg;
+};
+
+struct config_var {
+    char *name;     /* including the leading '$' */
+    char *value;
+};
+
+struct config {
+    char *path;             /* main file, NULL for the built-in default */
+
+    struct binding *bindings;
+    size_t nbindings;
+    char **exec;            /* run once at startup */
+    size_t nexec;
+    char **exec_always;     /* run at startup and on every reload */
+    size_t nexec_always;
+
+    int grid_cols, grid_rows;   /* node cap, default 8x6 */
+    char *theme;
+
+    struct config_var *vars;
+    size_t nvars;
+    struct config_error *errors;
+    size_t nerrors;
+};
+
+/* Optional hook used to check binding commands at load time so errors
+ * carry a file and line. Returns false and sets *err (static or malloc'd
+ * via *err_owned) when the command is invalid. */
+typedef bool (*config_command_check)(const char *command, char **err);
+void config_set_command_check(config_command_check fn);
+
+/* Parse a file. Never returns NULL except on out-of-memory; problems are
+ * collected in ->errors. If the file can't be read, an error is recorded. */
+struct config *config_load_file(const char *path);
+/* Parse text in memory (used for the built-in default and tests). `name`
+ * is used in error messages. */
+struct config *config_load_string(const char *text, const char *name);
+void config_free(struct config *c);
+
+/* Locate the user's config: $XDG_CONFIG_HOME/deckwm/config,
+ * ~/.config/deckwm/config, then $XDG_CONFIG_DIRS/deckwm/config.
+ * Returns a malloc'd path, or NULL if none exists. */
+char *config_find(void);
+
+/* Parse "Mod4+Shift+Return" into modifiers and the final key name.
+ * Returns false on an unknown modifier. `key` points into `spec`. */
+bool config_parse_keyspec(const char *spec, uint16_t *mods, const char **key,
+                          size_t *keylen);
+
+#endif

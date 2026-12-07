@@ -1,3 +1,4 @@
+#include "config.h"
 #include "ipc.h"
 #include "log.h"
 #include "loop.h"
@@ -18,7 +19,10 @@ static int signal_fd = -1;
 
 static void usage(FILE *out)
 {
-    fputs("usage: deckwm [--version] [--debug]\n", out);
+    fputs("usage: deckwm [-c CONFIG] [--check-config] [--debug] [--version]\n"
+          "  -c, --config FILE  use FILE instead of ~/.config/deckwm/config\n"
+          "  --check-config     parse the config, print problems, and exit\n"
+          "  --debug            verbose logging\n", out);
 }
 
 static void on_signal(void *data, int fd, short revents)
@@ -53,14 +57,37 @@ static int setup_signals(void)
     return loop_add_fd(wm.loop, signal_fd, POLLIN, on_signal, NULL);
 }
 
+static int check_config(const char *path)
+{
+    struct config *cfg = wm_load_config(path);
+    if (!cfg)
+        return EXIT_FAILURE;
+    for (size_t i = 0; i < cfg->nerrors; i++)
+        printf("%s:%d: %s\n", cfg->errors[i].file, cfg->errors[i].line,
+               cfg->errors[i].msg);
+    int rc = cfg->nerrors ? EXIT_FAILURE : EXIT_SUCCESS;
+    if (!cfg->nerrors)
+        printf("config ok :: %dx%d grid, %zu binds\n", cfg->grid_cols,
+               cfg->grid_rows, cfg->nbindings);
+    config_free(cfg);
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
+    const char *config_path = NULL;
+    bool check = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--version")) {
             printf("deckwm %s\n", DECKWM_VERSION);
             return EXIT_SUCCESS;
         } else if (!strcmp(argv[i], "--debug")) {
             log_set_level(LOG_DEBUG);
+        } else if ((!strcmp(argv[i], "-c") || !strcmp(argv[i], "--config")) &&
+                   i + 1 < argc) {
+            config_path = argv[++i];
+        } else if (!strcmp(argv[i], "--check-config")) {
+            check = true;
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             usage(stdout);
             return EXIT_SUCCESS;
@@ -69,8 +96,12 @@ int main(int argc, char **argv)
             return EXIT_FAILURE;
         }
     }
+    if (check) {
+        log_set_level(LOG_ERROR);
+        return check_config(config_path);
+    }
 
-    if (wm_init(NULL) < 0) {
+    if (wm_init(NULL, config_path) < 0) {
         wm_fini();
         return EXIT_FAILURE;
     }
@@ -85,6 +116,7 @@ int main(int argc, char **argv)
     }
 
     log_info("started on display %s", getenv("DISPLAY"));
+    wm_run_autostart();
     int status = loop_run(wm.loop);
 
     ipc_fini();

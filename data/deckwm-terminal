@@ -1,0 +1,11 @@
+#!/bin/sh
+# Start the user's terminal: $TERMINAL first, then common terminals.
+# Arguments are passed through (e.g. deckwm-terminal -e htop).
+for t in "$TERMINAL" kitty alacritty wezterm st urxvt xterm; do
+    [ -n "$t" ] || continue
+    if command -v "$t" >/dev/null 2>&1; then
+        exec "$t" "$@"
+    fi
+done
+echo "deckwm-terminal: no terminal found; set \$TERMINAL" >&2
+exit 1

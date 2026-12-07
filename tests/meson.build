@@ -2,12 +2,14 @@ unit_tests = {
   'sanity' : files('unit/test_sanity.c'),
   'json' : files('unit/test_json.c'),
   'ipc_proto' : files('unit/test_ipc_proto.c'),
+  'words' : files('unit/test_words.c'),
+  'config' : files('unit/test_config.c'),
 }
 
 foreach name, src : unit_tests
-  exe = executable('test_' + name, src + core_src,
-    include_directories : [core_inc, include_directories('unit')],
-    dependencies : core_deps)
+  exe = executable('test_' + name, src,
+    include_directories : include_directories('unit'),
+    dependencies : core)
   test(name, exe, suite : 'unit')
 endforeach
 
@@ -26,6 +28,8 @@ if get_option('integration_tests') and xvfb.found()
     'another_wm',
     'manage',
     'ipc',
+    'keys',
+    'default_config',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,

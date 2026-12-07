@@ -23,36 +23,60 @@ add_project_arguments(
 
 xcb = dependency('xcb')
 xcb_icccm = dependency('xcb-icccm')
+xcb_xkb = dependency('xcb-xkb')
+xkbcommon = dependency('xkbcommon')
+xkbcommon_x11 = dependency('xkbcommon-x11')
+
+# Build helper that turns a data file into a C string.
+embed = executable('embed', 'tools/embed.c', native : true)
+default_config_c = custom_target('default_config',
+  input : 'data/config',
+  output : 'default_config.c',
+  command : [embed, 'deckwm_default_config', '@INPUT@', '@OUTPUT@'])
 
 # Code without X calls. Linked into the unit tests as well as deckwm.
 core_inc = include_directories('src')
-core_deps = [cc.find_library('m')]
+core_deps = [cc.find_library('m'), xkbcommon]
 core_src = files(
   'src/buf.c',
+  'src/config.c',
   'src/ipc_proto.c',
   'src/json.c',
   'src/log.c',
   'src/loop.c',
+  'src/words.c',
 )
 
 wm_src = files(
   'src/atoms.c',
+  'src/commands.c',
   'src/ipc.c',
+  'src/keys.c',
   'src/main.c',
   'src/query.c',
+  'src/spawn.c',
   'src/wm.c',
 )
 
-deckwm = executable('deckwm',
-  core_src + wm_src,
+core_lib = static_library('deckwm-core', core_src,
   include_directories : core_inc,
-  dependencies : core_deps + [xcb, xcb_icccm],
+  dependencies : core_deps)
+core = declare_dependency(link_with : core_lib, include_directories : core_inc,
+  dependencies : core_deps)
+
+deckwm = executable('deckwm',
+  wm_src + [default_config_c],
+  dependencies : [core, xcb, xcb_icccm, xcb_xkb, xkbcommon_x11],
   install : true)
 
 deckwm_msg = executable('deckwm-msg',
   files('src/buf.c', 'src/ipc_proto.c', 'src/json.c', 'src/msg.c'),
   include_directories : core_inc,
-  dependencies : core_deps,
+  dependencies : [cc.find_library('m')],
   install : true)
+
+install_data('data/deckwm-terminal', install_dir : get_option('bindir'),
+  install_mode : 'rwxr-xr-x')
+install_data('data/config', install_dir : get_option('sysconfdir') / 'xdg/deckwm')
 
 subdir('tests')
