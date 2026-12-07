@@ -27,9 +27,34 @@ after Neuromancer-era cyberpunk. Target: ThinkPad T490 (Intel UHD 620,
   nl80211 SSID, real tray apps and real frame times are untested until the
   T490 (Task 24).
 
-## Status (as of commit 174a24d)
-Tasks 1-21 done, approved and committed; 40 test suites pass in both builds.
-- Task 21 approved: lock screen. xsecurelock locks; deckwm helpers
+## Status (as of commit ff16b3e)
+Tasks 1-22 done, approved and committed; 43 test suites pass in both builds.
+- Task 22 approved: startup profile (core profile.c parse/write; WM
+  startup.c), `:snapshot`, boot panel + `:diag` (core bootui.c; WM boot.c),
+  log ring in log.c (log_count/log_recent).
+  - Profile syntax: `app NAME [class C] exec CMD`, `node X,Y [name N]
+    h[ a 60% v[ b c ] ]` (h v t s), `float X,Y APP X,Y WxH`,
+    `scratch APP X,Y WxH`, `focus X,Y`, `profile timeout 30`. Restores all
+    windows (tiled, floating, scratchpad); ICE panels left out.
+  - :snapshot writes ~/.config/deckwm/profile (+ profile.bak), read after
+    the config; its lines replace the config's profile lines. Commands from
+    .desktop (StartupWMClass or binary) else /proc cmdline. Readout "SNAP".
+  - Slots: placeholder cons with con->match; filled by launched pid, then
+    class; dialogs never; removed after timeout (warning logged). Restart
+    never re-runs the profile and drops waiting slots.
+  - Boot panel: first login since boot (boot_id vs
+    ~/.local/state/deckwm/last-boot; unreadable id = not first), hides 3 s
+    after the last line; any FAIL shows it on every login and it stays
+    (takes keyboard/pointer) until a non-modifier key or click. WARN
+    doesn't force it. `boot no` turns it off. No default key for `diag`.
+  - Tests: run.sh sets XDG_CONFIG_HOME/XDG_STATE_HOME under $TMPDIR and
+    pre-stamps the boot id; a test whose config has errors must dismiss
+    the panel (see keys.sh). Shots: `make-shots.sh boot`.
+  - From PowerShell, long `wsl ... -e sh -c '...'` commands with nested
+    quotes hang; put the commands in a script (build/*.sh) and run it with
+    control_pwsh_process, then read its log.
+- Task 21 approved: lock screen.
+- Task 21 details: xsecurelock locks; deckwm helpers
   auth_deckwm / saver_deckwm (libexecdir/deckwm, or DECKWM_LIBEXEC_DIR)
   draw it on the CPU (core lockui.c + raster.c, WM lock.c, lockhelper.c).
   Super+Escape; `lock idle 10` (0 = never), `lock dpms 60`. Header shows
@@ -79,10 +104,10 @@ Tasks 1-21 done, approved and committed; 40 test suites pass in both builds.
 ## Code map
 - X-free core (libdeckwm-core, unit tested): bar, buf, config, console,
   deco, desktop, fx, grid, ipc_proto, json, lockui, log, loop, map, notify,
-  osd, procstat, raster, status, text, theme, tree, words.
-- WM: atoms, client, commands, comp, deck, floating (scratchpad, ICE),
+  bootui, osd, procstat, profile, raster, status, text, theme, tree, words.
+- WM: atoms, boot, client, commands, comp, deck, floating (scratchpad, ICE),
   gridmap, ipc, keys, laptop, lock, main, notifyd, output, query, restart,
-  spawn, tray, volume, wifi, wm. Lock helpers: lockhelper, auth_deckwm,
+  spawn, startup, tray, volume, wifi, wm. Lock helpers: lockhelper, auth_deckwm,
   saver_deckwm.
 - Data: data/config (embedded default config), data/themes/*.theme,
   data/fonts (VT323, Share Tech Mono + OFL texts).
