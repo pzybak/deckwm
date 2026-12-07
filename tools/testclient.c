@@ -121,10 +121,53 @@ static int send_message(int argc, char **argv)
     return 0;
 }
 
+/* --pixel FILE X Y: print the RRGGBB hex color of a pixel in a P6 PPM. */
+static int ppm_pixel(const char *path, int x, int y)
+{
+    FILE *f = fopen(path, "rb");
+    int w, h, max;
+    if (!f || fscanf(f, "P6 %d %d %d", &w, &h, &max) != 3 || x < 0 || y < 0 || x >= w || y >= h) {
+        fprintf(stderr, "testclient: bad ppm or coordinates\n");
+        return 1;
+    }
+    fgetc(f); /* the single whitespace after the header */
+    if (fseek(f, ((long)y * w + x) * 3, SEEK_CUR) != 0)
+        return 1;
+    unsigned char px[3];
+    if (fread(px, 1, 3, f) != 3)
+        return 1;
+    fclose(f);
+    printf("%02x%02x%02x\n", px[0], px[1], px[2]);
+    return 0;
+}
+
+/* --hold-selection NAME: own a selection until killed (pretends to be
+ * another compositor when NAME is _NET_WM_CM_S0). */
+static int hold_selection(const char *name)
+{
+    conn = xcb_connect(NULL, NULL);
+    if (xcb_connection_has_error(conn))
+        return 1;
+    xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(conn)).data;
+    xcb_window_t w = xcb_generate_id(conn);
+    xcb_create_window(conn, XCB_COPY_FROM_PARENT, w, scr->root, 0, 0, 1, 1, 0,
+                      XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, 0, NULL);
+    xcb_set_selection_owner(conn, w, atom(name), XCB_CURRENT_TIME);
+    xcb_flush(conn);
+    printf("0x%08x\n", w);
+    fflush(stdout);
+    for (;;)
+        pause();
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--send"))
         return send_message(argc - 2, argv + 2);
+    if (argc == 5 && !strcmp(argv[1], "--pixel"))
+        return ppm_pixel(argv[2], atoi(argv[3]), atoi(argv[4]));
+    if (argc == 3 && !strcmp(argv[1], "--hold-selection"))
+        return hold_selection(argv[2]);
     const char *cls = "deckwm-testclient", *title = "deckwm test client";
     const char *type = NULL;
     int w = 300, h = 200, minw = 0, minh = 0, maxw = 0, maxh = 0;

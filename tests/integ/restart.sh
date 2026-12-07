@@ -2,6 +2,7 @@
 . "$DECKWM_TEST_LIB"
 
 cmd() { $DECKWM_MSG -q "$@" || fail "command failed: $*"; }
+# Frames are recreated on restart, so their ids are left out.
 snapshot() {
     {
         $DECKWM_MSG get_grid
@@ -9,7 +10,7 @@ snapshot() {
         cmd jack 5,3
         $DECKWM_MSG get_tree
         cmd jack 4,3
-    } >"$1"
+    } | sed 's/"frame":[0-9]*,//g' >"$1"
 }
 
 cfg="$DECKWM_TEST_TMP/config"

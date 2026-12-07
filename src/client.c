@@ -1,5 +1,6 @@
 #include "client.h"
 #include "atoms.h"
+#include "comp.h"
 #include "floating.h"
 #include "log.h"
 #include "restart.h"
@@ -242,6 +243,17 @@ static void update_pid(struct client *c)
     }
 }
 
+static void update_bypass(struct client *c)
+{
+    c->bypass = 0;
+    xcb_get_property_reply_t *r = get_prop(c->win, atoms._NET_WM_BYPASS_COMPOSITOR,
+                                           XCB_ATOM_CARDINAL, 1);
+    if (r) {
+        c->bypass = *(uint32_t *)xcb_get_property_value(r);
+        free(r);
+    }
+}
+
 static bool has_state(xcb_window_t win, xcb_atom_t state)
 {
     xcb_get_property_reply_t *r = get_prop(win, atoms._NET_WM_STATE, XCB_ATOM_ATOM, 64);
@@ -269,6 +281,10 @@ void client_property_changed(struct client *c, xcb_atom_t atom)
         update_normal_hints(c);
     else if (atom == XCB_ATOM_WM_HINTS)
         update_wm_hints(c);
+    else if (atom == atoms._NET_WM_BYPASS_COMPOSITOR) {
+        update_bypass(c);
+        comp_schedule();
+    }
     else if (atom == atoms._MOTIF_WM_HINTS) {
         update_motif(c);
         wm_arrange();
@@ -465,6 +481,7 @@ void client_set_fullscreen(struct client *c, bool on)
         c->con->fullscreen = on;
     client_update_net_wm_state(c);
     wm_arrange();
+    comp_schedule();
 }
 
 void client_set_urgent(struct client *c, bool on)
@@ -613,6 +630,7 @@ void client_manage(xcb_window_t win, bool at_startup)
     update_motif(c);
     update_wm_hints(c);
     update_pid(c);
+    update_bypass(c);
     c->fullscreen = has_state(win, atoms._NET_WM_STATE_FULLSCREEN);
 
     c->x = geo->x;

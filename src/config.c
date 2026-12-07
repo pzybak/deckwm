@@ -524,6 +524,17 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             add_error(p, "floating_modifier takes a modifier such as Mod4");
         else
             c->floating_modifier = m;
+    } else if (!strcmp(d, "compositor")) {
+        if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
+            add_error(p, "compositor takes yes or no");
+        else
+            c->compositor = !strcmp(w.v[1], "yes");
+    } else if (!strcmp(d, "compositor_backend")) {
+        if (w.n != 2 || (strcmp(w.v[1], "auto") && strcmp(w.v[1], "pixmap") &&
+                         strcmp(w.v[1], "copy")))
+            add_error(p, "compositor_backend takes auto, pixmap or copy");
+        else
+            snprintf(c->compositor_backend, sizeof c->compositor_backend, "%s", w.v[1]);
     } else if (!strcmp(d, "focus_follows_mouse")) {
         if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
             add_error(p, "focus_follows_mouse takes yes or no");
@@ -633,6 +644,8 @@ static struct config *config_new(void)
     c->theme = strdup("phosphor-green");
     c->focus_follows_mouse = true;
     c->floating_modifier = MOD_4;
+    c->compositor = true;
+    snprintf(c->compositor_backend, sizeof c->compositor_backend, "auto");
     return c;
 }
 

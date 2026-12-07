@@ -25,6 +25,15 @@ xcb = dependency('xcb')
 xcb_icccm = dependency('xcb-icccm')
 xcb_res = dependency('xcb-res')
 xcb_randr = dependency('xcb-randr')
+gfx_deps = [
+  dependency('egl'),
+  dependency('glesv2'),
+  dependency('xcb-composite'),
+  dependency('xcb-damage'),
+  dependency('xcb-xfixes'),
+  dependency('xcb-shm'),
+  dependency('xcb-shape'),
+]
 xcb_xkb = dependency('xcb-xkb')
 xkbcommon = dependency('xkbcommon')
 xkbcommon_x11 = dependency('xkbcommon-x11')
@@ -55,6 +64,7 @@ wm_src = files(
   'src/atoms.c',
   'src/client.c',
   'src/commands.c',
+  'src/comp.c',
   'src/floating.c',
   'src/ipc.c',
   'src/keys.c',
@@ -74,7 +84,7 @@ core = declare_dependency(link_with : core_lib, include_directories : core_inc,
 
 deckwm = executable('deckwm',
   wm_src + [default_config_c],
-  dependencies : [core, xcb, xcb_icccm, xcb_randr, xcb_res, xcb_xkb, xkbcommon_x11],
+  dependencies : [core, xcb, xcb_icccm, xcb_randr, xcb_res, xcb_xkb, xkbcommon_x11] + gfx_deps,
   install : true)
 
 deckwm_msg = executable('deckwm-msg',

@@ -47,6 +47,7 @@ struct wm {
     /* EnterNotify events older than this request were caused by our own
      * layout changes, not by the pointer moving, and are ignored. */
     unsigned int enter_ignore_seq;
+    int pointer_x, pointer_y;   /* pointer position at the last crossing */
 
     struct config *config;
     const char *config_path;    /* from -c, or NULL to search */

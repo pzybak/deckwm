@@ -1,6 +1,7 @@
 /* Answers IPC requests: JSON dumps of WM state and command execution. */
 #include "query.h"
 #include "commands.h"
+#include "comp.h"
 #include "floating.h"
 #include "ipc_proto.h"
 #include "json.h"
@@ -191,6 +192,12 @@ void query_handle_ipc(uint32_t type, const char *payload, size_t len,
         jw_obj_end(&w);
         break;
     }
+    case IPC_GET_DIAG:
+        jw_obj_begin(&w);
+        jw_key(&w, "compositor");
+        comp_dump(&w);
+        jw_obj_end(&w);
+        break;
     case IPC_GET_VERSION:
         jw_obj_begin(&w);
         jw_key(&w, "version");

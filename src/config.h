@@ -77,6 +77,8 @@ struct config {
     int grid_cols, grid_rows;   /* node cap, default 8x6 */
     char *theme;
     bool focus_follows_mouse;   /* default yes, like i3 */
+    bool compositor;            /* default yes */
+    char compositor_backend[8]; /* auto, pixmap or copy */
 
     struct config_var *vars;
     size_t nvars;

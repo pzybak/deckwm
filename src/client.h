@@ -50,6 +50,7 @@ struct client {
     bool can_delete;            /* supports WM_DELETE_WINDOW */
     bool can_take_focus;        /* supports WM_TAKE_FOCUS */
     bool no_decor;              /* _MOTIF_WM_HINTS asked for none */
+    uint32_t bypass;            /* _NET_WM_BYPASS_COMPOSITOR: 0 any, 1 yes, 2 never */
     pid_t pid;                  /* 0 if unknown */
 };
 

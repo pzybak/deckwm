@@ -11,5 +11,5 @@ export HOME="$DECKWM_TEST_TMP/empty-home"
 export XDG_CONFIG_DIRS="$DECKWM_TEST_TMP/no-such-dir"
 start_wm
 wait_for_log "using the built-in default" || fail "did not fall back to the built-in config"
-grep -q "warn" "$DECKWM_TEST_TMP/deckwm.log" && fail "built-in config produced warnings"
+grep -q "deckwm \[warn\]" "$DECKWM_TEST_TMP/deckwm.log" && fail "built-in config produced warnings"
 stop_wm

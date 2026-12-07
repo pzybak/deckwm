@@ -2,6 +2,7 @@
 #include "atoms.h"
 #include "buf.h"
 #include "commands.h"
+#include "comp.h"
 #include "config.h"
 #include "floating.h"
 #include "keys.h"
@@ -41,7 +42,7 @@ static void log_x_error(const xcb_generic_error_t *e)
     /* BadWindow (3), BadMatch (8) and BadDrawable (9) are normal races with
      * clients that just went away. */
     enum log_level lvl = (e->error_code == 3 || e->error_code == 8 ||
-                          e->error_code == 9) ? LOG_DEBUG : LOG_WARN;
+                          e->error_code == 9 || comp_error_is_benign(e)) ? LOG_DEBUG : LOG_WARN;
     log_msg(lvl, "X error %u on request %s (%u.%u), resource 0x%x",
             e->error_code, req ? req : "?", e->major_code, e->minor_code,
             e->resource_id);
@@ -461,7 +462,7 @@ void wm_client_forget(struct client *c)
 
 bool wm_is_own_window(xcb_window_t win)
 {
-    return win == wm.check_win || win == wm.root;
+    return win == wm.check_win || win == wm.root || comp_is_own_window(win);
 }
 
 /* ---------- EWMH root properties ---------- */
@@ -729,6 +730,13 @@ static void on_enter_notify(const xcb_enter_notify_event_t *ev)
      * from windows moving under a still pointer. */
     if ((int16_t)(ev->sequence - (uint16_t)wm.enter_ignore_seq) < 0)
         return;
+    /* Windows appearing, restacking or being redirected under a pointer
+     * that hasn't moved also produce crossings; only a real move counts. */
+    bool moved = ev->root_x != wm.pointer_x || ev->root_y != wm.pointer_y;
+    wm.pointer_x = ev->root_x;
+    wm.pointer_y = ev->root_y;
+    if (!moved)
+        return;
     struct client *c = client_find(ev->event);
     if (!c)
         c = client_find_frame(ev->event);
@@ -775,6 +783,7 @@ static void handle_event(xcb_generic_event_t *ev)
         keys_handle_xkb_event(ev, wm.config);
         return;
     }
+    comp_handle_event(ev);
     if (outputs_handle_event(ev))
         return;
     switch (type) {
@@ -1052,6 +1061,15 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     wm_refresh_node(wm.cur);
     wm_update_struts();
     keys_grab(wm.config);
+    /* Without a compositor deckwm still works, just without effects. */
+    comp_init();
+    xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(wm.conn,
+        xcb_query_pointer(wm.conn, wm.root), NULL);
+    if (qp) {
+        wm.pointer_x = qp->root_x;
+        wm.pointer_y = qp->root_y;
+        free(qp);
+    }
     xcb_flush(wm.conn);
 
     if (loop_add_fd(wm.loop, xcb_get_file_descriptor(wm.conn), POLLIN,
@@ -1065,6 +1083,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
 
 void wm_fini(void)
 {
+    comp_fini();
     if (wm.conn && !xcb_connection_has_error(wm.conn)) {
         /* Give every window back to the root, mapped, at its position. */
         struct client *c, *tmp;

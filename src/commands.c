@@ -1,5 +1,6 @@
 #include "commands.h"
 #include "buf.h"
+#include "comp.h"
 #include "floating.h"
 #include "log.h"
 #include "restart.h"
@@ -61,6 +62,17 @@ static bool c_restart(struct cmd_ctx *ctx, const struct words *w)
         return true;
     restart_exec();
     return cmd_fail(ctx, "restart failed; see the log");
+}
+
+static bool c_screenshot(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (w->v[1][0] != '/')
+        return cmd_fail(ctx, "screenshot needs an absolute path");
+    if (ctx->dry_run)
+        return true;
+    if (!comp_screenshot(w->v[1]))
+        return cmd_fail(ctx, "not compositing; nothing to capture");
+    return true;
 }
 
 static bool c_reload(struct cmd_ctx *ctx, const struct words *w)
@@ -530,6 +542,7 @@ const struct cmd_def cmd_table[] = {
     { "exit", 0, 0, c_exit, "exit" },
     { "reload", 0, 0, c_reload, "reload" },
     { "restart", 0, 0, c_restart, "restart" },
+    { "screenshot", 1, 1, c_screenshot, "screenshot /path/to/file.ppm" },
     { "kill", 0, 1, c_kill, "kill [window|client]" },
     { "focus", 1, 1, c_focus, "focus left|right|up|down|parent|child" },
     { "move", 1, 1, c_move, "move left|right|up|down|scratchpad" },

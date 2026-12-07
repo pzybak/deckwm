@@ -41,6 +41,7 @@ if get_option('integration_tests') and xvfb.found()
     'floating',
     'restart',
     'outputs',
+    'compositor',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,
