@@ -188,7 +188,24 @@ checks | grep -q '^fail config wm.conf:2: unknown directive "bindsim"' ||
     fail "config failure line: $(checks | grep config)"
 checks | grep -q '^ok display ' || fail "no display line"
 checks | grep -q '^ok compositor ' || fail "no compositor line"
-wait_long mode_is hidden || fail "panel did not hide"
+expect_eq "$(d boot.sticky)" true "a failure panel stays"
+# It outlives the 3 s after the last check (sound waits 3 s here)...
+wait_long sh -c "! $DECKWM_MSG get_diag | grep -q '\"state\":\"wait\"'" ||
+    fail "checks never finished"
+sleep 3.5
+expect_eq "$(d boot.mode)" boot "failure panel still up"
+# ...and takes the keyboard: a modifier alone doesn't close it, a key does.
+xdotool key Super_L
+sleep 0.2
+expect_eq "$(d boot.mode)" boot "a lone modifier closed it"
+xdotool key space
+wait_until mode_is hidden || fail "a key did not close the failure panel"
+stop_wm
+# A click closes it too.
+start_wm -c "$CONF"
+wait_until mode_is boot || fail "no panel for a failure (again)"
+xdotool mousemove 5 1000 click 1
+wait_until mode_is hidden || fail "a click did not close the failure panel"
 stop_wm
 
 # --- First login after a boot: the panel, once.

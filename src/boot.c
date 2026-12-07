@@ -39,6 +39,8 @@ static struct {
     uint64_t done;              /* nothing left waiting, 0 = not yet */
     double ready_s;             /* process start until done */
     bool first_login;
+    bool sticky;                /* something failed: stays until a key or click */
+    bool grabbed;               /* we hold the keyboard and pointer */
     bool have_brightnessctl, have_rfkill, have_xrandr;
     struct loop_timer *timer;
     struct check checks[MAX_CHECKS];
@@ -384,8 +386,9 @@ static bool any(enum check_state st)
 
 static void hide(void)
 {
-    if (B.mode == B_DIAG)
+    if (B.grabbed)
         overlay_ungrab();
+    B.grabbed = B.sticky = false;
     B.mode = B_HIDDEN;
     if (B.timer)
         loop_timer_arm(B.timer, 0, 0);
@@ -401,7 +404,7 @@ static void timer_cb(void *data)
             B.done = now;
             B.ready_s = process_age_s();
         }
-        if (B.done && now - B.done >= HIDE_AFTER_MS) {
+        if (B.done && !B.sticky && now - B.done >= HIDE_AFTER_MS) {
             hide();
             return;
         }
@@ -437,6 +440,13 @@ void boot_start(bool restarted)
         return;
     }
     log_info("boot: showing the panel (%s)", failed ? "something failed" : "first login");
+    if (failed) {
+        /* A failure stays up until it has been seen: a key or a click. */
+        B.grabbed = overlay_grab();
+        B.sticky = B.grabbed;
+        if (!B.grabbed)
+            log_warn("boot: another program holds the keyboard; the panel hides by itself");
+    }
     B.mode = B_BOOT;
     arm(250);
     comp_schedule();
@@ -444,7 +454,7 @@ void boot_start(bool restarted)
 
 void boot_fini(void)
 {
-    if (B.mode == B_DIAG && wm.conn)
+    if (B.grabbed && wm.conn)
         overlay_ungrab();
     loop_timer_destroy(B.timer);
     deco_free(&B.ops);
@@ -456,9 +466,9 @@ bool boot_visible(void)
     return B.mode != B_HIDDEN;
 }
 
-bool boot_diag_open(void)
+bool boot_has_input(void)
 {
-    return B.mode == B_DIAG;
+    return B.grabbed;
 }
 
 bool boot_diag(const char **err)
@@ -477,10 +487,12 @@ bool boot_diag(const char **err)
     }
     deck_close();
     gridmap_close();
-    if (!overlay_grab()) {
+    if (!B.grabbed && !overlay_grab()) {
         *err = "another program holds the keyboard";
         return false;
     }
+    B.grabbed = true;
+    B.sticky = false;
     cache_tools();
     B.mode = B_DIAG;
     gather();
@@ -491,10 +503,18 @@ bool boot_diag(const char **err)
 
 bool boot_key(const xcb_key_press_event_t *ev)
 {
-    if (B.mode != B_DIAG)
+    if (!B.grabbed)
         return false;
     const char *bound = keys_match(wm.config, ev->detail, ev->state, false);
     uint32_t sym = keys_keysym(ev->detail, ev->state);
+    if (B.mode == B_BOOT) {
+        /* Any key but a lone modifier closes the failure panel. */
+        bool modifier = (sym >= XKB_KEY_Shift_L && sym <= XKB_KEY_Hyper_R) ||
+                        sym == XKB_KEY_ISO_Level3_Shift || sym == XKB_KEY_Mode_switch;
+        if (!modifier)
+            hide();
+        return true;
+    }
     if ((bound && !strcmp(bound, "diag")) || sym == XKB_KEY_Escape || sym == XKB_KEY_q ||
         sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter)
         hide();
@@ -503,8 +523,12 @@ bool boot_key(const xcb_key_press_event_t *ev)
 
 bool boot_button(const xcb_button_press_event_t *ev)
 {
-    if (B.mode != B_DIAG)
+    if (!B.grabbed)
         return false;
+    if (B.mode == B_BOOT) {
+        hide();
+        return true;
+    }
     struct rect r = B.rect;
     bool inside = ev->root_x >= r.x && ev->root_y >= r.y && ev->root_x < r.x + r.w &&
                   ev->root_y < r.y + r.h;
@@ -539,6 +563,12 @@ const struct deco *boot_ops(struct font **font)
     if (B.mode == B_DIAG) {
         snprintf(B.foot_l, sizeof B.foot_l, "deckwm-msg get_diag has the details");
         snprintf(B.foot_r, sizeof B.foot_r, "Esc closes");
+    } else if (B.sticky) {
+        if (B.done)
+            snprintf(B.foot_l, sizeof B.foot_l, "up in %.1f s", B.ready_s);
+        else
+            snprintf(B.foot_l, sizeof B.foot_l, "starting %.1f s", process_age_s());
+        snprintf(B.foot_r, sizeof B.foot_r, "any key or click closes");
     } else if (B.done) {
         long left = (long)(HIDE_AFTER_MS - (loop_now_ms() - B.done) + 999) / 1000;
         snprintf(B.foot_l, sizeof B.foot_l, "up in %.1f s", B.ready_s);
@@ -575,6 +605,7 @@ void boot_dump(struct json_writer *w)
     jw_obj_begin(w);
     jw_key(w, "mode"); jw_str(w, modes[B.mode]);
     jw_key(w, "first_login"); jw_bool(w, B.first_login);
+    jw_key(w, "sticky"); jw_bool(w, B.sticky);
     jw_key(w, "ready_s"); jw_num(w, B.ready_s);
     jw_key(w, "checks");
     jw_arr_begin(w);

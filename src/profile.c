@@ -255,7 +255,7 @@ static bool parse_item(const struct profile *p, struct lex *x, struct playout *o
             return fail(err, len, "%s comes after an app or a layout", x->tok);
         int a = profile_find_app(p, x->tok);
         if (a < 0)
-            return fail(err, len, "unknown app \"%s\" (define it with an app line first)",
+            return fail(err, len, "unknown app \"%s\": no app line defines it",
                         x->tok);
         out->kind = PL_APP;
         out->app = a;
@@ -396,7 +396,7 @@ static bool parse_float(struct profile *p, struct lex *x, bool scratch, char *er
         return fail(err, len, "%s", usage);
     f.app = profile_find_app(p, x->tok);
     if (f.app < 0)
-        return fail(err, len, "unknown app \"%s\" (define it with an app line first)", x->tok);
+        return fail(err, len, "unknown app \"%s\": no app line defines it", x->tok);
     if (!lex_next(x) || !parse_xy(x->tok, &f.r.x, &f.r.y) || !lex_next(x) ||
         !parse_wh(x->tok, &f.r.w, &f.r.h) || lex_next(x))
         return fail(err, len, "%s", usage);
