@@ -67,6 +67,37 @@ snap
 [ "$(red 960 $((540 + P / 2)))" -lt 128 ] || fail "scanlines back after effects on"
 $DECKWM_MSG -q effects sideways && fail "effects accepted a bad argument"
 
+# Window contents keep their own pixels; deckwm's parts get the lines.
+# With effects_windows yes, the lines cover the window too.
+spawn_client flat --class Flat --bg 808080
+sleep 0.4
+set -- $(win_geom "$flat_WIN")
+cx=$(($1 + $3 / 2)) cy=$(($2 + $4 / 2))
+snap
+expect_eq "$(d effects.masked)" true "window contents masked"
+y=$cy
+while [ "$y" -lt $((cy + P)) ]; do
+    expect_eq "$(pixel "$cx" "$y")" 808080 "window row $y untouched by scanlines"
+    y=$((y + 1))
+done
+printf 'theme scan\nbar position none\neffects_battery 20\neffects_windows yes\n' >"$cfg"
+cmd reload
+snap
+expect_eq "$(d effects.windows)" true "effects_windows yes"
+expect_eq "$(d effects.masked)" false "no mask with effects_windows yes"
+min=255 y=$cy
+while [ "$y" -lt $((cy + P)) ]; do
+    v=$(red "$cx" "$y")
+    [ "$v" -lt "$min" ] && min=$v
+    y=$((y + 1))
+done
+[ "$min" -le 95 ] || fail "no scanlines over the window with effects_windows yes ($min)"
+kill "$flat_PID"
+wait_until sh -c "! xwininfo -id $flat_WIN >/dev/null 2>&1" || fail "flat window did not close"
+printf 'theme scan\nbar position none\neffects_battery 20\n' >"$cfg"
+cmd reload
+sleep 0.3
+
 # Vignette: corners darker, the center untouched.
 printf 'theme vig\nbar position none\neffects_battery 20\n' >"$cfg"
 cmd reload
@@ -81,6 +112,8 @@ c=$(red 2 1077)
 printf 'theme glow\nbar position none\neffects_battery 20\n' >"$cfg"
 cmd reload
 spawn_client a --class A
+wait_until sh -c "[ \"\$(xwininfo -tree -id $a_WIN | awk '/Parent window id:/ { print \$4 }')\" != \"\$(xwininfo -root | awk '/Window id:/ { print \$4 }')\" ]" ||
+    fail "window a not framed"
 sleep 0.3
 f=$(frame_of "$a_WIN")
 read -r fx fy fw fh <<EOF

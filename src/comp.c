@@ -102,12 +102,17 @@ static struct {
     bool fx_drawn;              /* the last frame went through the post pass */
     bool fbo_failed;            /* screen too big for a texture: no effects */
     struct fbo scene, glow_a, glow_b, snap;
+    /* Where windows show their own contents (white), drawn like the
+     * scene, so effects leave those pixels alone (`effects_windows no`). */
+    struct fbo mask, snap_mask;
+    bool mask_mode;             /* drawing the mask instead of the scene */
+    bool masked;                /* this frame uses the mask */
     GLuint prog_copy, prog_down, prog_blur, prog_final;
     GLint u_copy_dst, u_copy_src;
-    GLint u_down_dst, u_down_src, u_down_texel;
+    GLint u_down_dst, u_down_src, u_down_texel, u_down_mask, u_down_use_mask;
     GLint u_blur_dst, u_blur_src, u_blur_dir;
     GLint u_fin_dst, u_fin_src, u_fin_scene, u_fin_glowtex, u_fin_glow, u_fin_scan_dark,
-          u_fin_scan_period, u_fin_vignette, u_fin_area;
+          u_fin_scan_period, u_fin_vignette, u_fin_area, u_fin_mask, u_fin_use_mask;
     /* Drawing state for slides: everything drawn is moved by shift and
      * faded by alpha. */
     float shift_x, shift_y, alpha;
@@ -119,6 +124,7 @@ static struct {
         struct rect area;
         int dx, dy;
         double start;
+        bool has_mask;          /* snap_mask holds the old picture's mask */
     } tr;
     struct loop_timer *anim_timer;
     double ov_start;            /* deck console slide-in start, 0 = none */
@@ -223,17 +229,27 @@ static const char *fs_copy_src =
     "varying vec2 v_uv;\n"
     "void main() { gl_FragColor = texture2D(tex, v_uv); }\n";
 
-/* 4x4 box down to a quarter: four bilinear taps, each averaging 2x2. */
+/* 4x4 box down to a quarter: four bilinear taps, each averaging 2x2.
+ * With the mask, window contents don't glow; only deckwm's parts do, and
+ * their glow still spills a little over window edges. */
 static const char *fs_down_src =
     "precision mediump float;\n"
     "uniform sampler2D tex;\n"
+    "uniform sampler2D mask;\n"
+    "uniform float use_mask;\n"
     "uniform vec2 texel;\n"
     "varying vec2 v_uv;\n"
+    /* A tap counts unless all four of its pixels are window contents, so
+     * a thin border right next to a window keeps its light. */
+    "vec4 tap(vec2 o) {\n"
+    "  vec2 uv = v_uv + texel * o;\n"
+    "  vec4 c = texture2D(tex, uv);\n"
+    "  if (use_mask > 0.0 && texture2D(mask, uv).r > 0.99) c = vec4(0.0);\n"
+    "  return c;\n"
+    "}\n"
     "void main() {\n"
-    "  vec4 c = texture2D(tex, v_uv + texel * vec2(-1.0, -1.0));\n"
-    "  c += texture2D(tex, v_uv + texel * vec2(1.0, -1.0));\n"
-    "  c += texture2D(tex, v_uv + texel * vec2(-1.0, 1.0));\n"
-    "  c += texture2D(tex, v_uv + texel * vec2(1.0, 1.0));\n"
+    "  vec4 c = tap(vec2(-1.0, -1.0)) + tap(vec2(1.0, -1.0));\n"
+    "  c += tap(vec2(-1.0, 1.0)) + tap(vec2(1.0, 1.0));\n"
     "  gl_FragColor = c * 0.25;\n"
     "}\n";
 
@@ -267,6 +283,8 @@ static const char *fs_final_src =
     "uniform float scan_period;\n"
     "uniform float vignette;\n"
     "uniform vec4 area;\n"  /* output in window coordinates: x, y (bottom), w, h */
+    "uniform sampler2D mask;\n"
+    "uniform float use_mask;\n"
     "varying vec2 v_uv;\n"
     "void main() {\n"
     "  vec3 c = texture2D(scene, v_uv).rgb;\n"
@@ -277,6 +295,8 @@ static const char *fs_final_src =
     "    vec3 g = texture2D(glowtex, v_uv).rgb;\n"
     "    c = min(c + max(g - c, 0.0) * glow, 1.0);\n"
     "  }\n"
+    /* Window contents keep their pixels (plus the glow's fringe). */
+    "  vec3 inside = c;\n"
     "  if (scan_dark > 0.0) {\n"
     "    float row = area.y + area.w - gl_FragCoord.y;\n" /* px from the output's top */
     "    float d = 0.5 - 0.5 * cos(6.2831853 * fract(row / scan_period));\n"
@@ -287,6 +307,8 @@ static const char *fs_final_src =
     "    float r = length(p) * 0.70710678;\n"
     "    c *= 1.0 - vignette * smoothstep(0.35, 1.0, r);\n"
     "  }\n"
+    "  if (use_mask > 0.0)\n"
+    "    c = mix(c, inside, texture2D(mask, v_uv).r);\n"
     "  gl_FragColor = vec4(c, 1.0);\n"
     "}\n";
 
@@ -428,7 +450,8 @@ static void set_color(GLint loc, uint32_t rgb, float a)
 static void draw_text(struct font *f, const char *s, int x, int baseline, int clip_w,
                       uint32_t rgb)
 {
-    if (!f || !*s)
+    /* Text sits on deckwm's own panels; the mask is already dark there. */
+    if (!f || !*s || comp.mask_mode)
         return;
     struct shaped sh = text_shape(f, s, strlen(s));
     /* Placing glyphs may restart the atlas; place all first, then emit. */
@@ -547,7 +570,16 @@ static bool post_setup(void)
     comp.u_fin_scan_period = U(prog_final, "scan_period");
     comp.u_fin_vignette = U(prog_final, "vignette");
     comp.u_fin_area = U(prog_final, "area");
+    comp.u_fin_mask = U(prog_final, "mask");
+    comp.u_fin_use_mask = U(prog_final, "use_mask");
+    comp.u_down_mask = U(prog_down, "mask");
+    comp.u_down_use_mask = U(prog_down, "use_mask");
 #undef U
+    /* The mask is always on texture unit 2. */
+    glUseProgram(comp.prog_down);
+    glUniform1i(comp.u_down_mask, 2);
+    glUseProgram(comp.prog_final);
+    glUniform1i(comp.u_fin_mask, 2);
     return true;
 }
 
@@ -930,7 +962,11 @@ static const GLfloat unit_quad[] = { 0, 0, 1, 0, 0, 1, 1, 1 };
 
 static void draw_solid(struct rect r, float cr, float cg, float cb, float ca)
 {
-    ca *= comp.alpha;
+    /* In the mask, everything deckwm draws is "not a window's contents". */
+    if (comp.mask_mode)
+        cr = cg = cb = 0, ca = 1;
+    else
+        ca *= comp.alpha;
     glUseProgram(comp.prog_solid);
     glUniform2f(comp.u_solid_screen, (GLfloat)comp.sw, (GLfloat)comp.sh);
     glUniform2f(comp.u_solid_shift, comp.shift_x, comp.shift_y);
@@ -940,8 +976,47 @@ static void draw_solid(struct rect r, float cr, float cg, float cb, float ca)
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+/* The part of a top-level window that is an app's own picture: a framed
+ * client's area, or all of an unframed window (menus, docks, popups).
+ * deckwm's own windows (tray icons, the map window) have none. */
+static bool content_rect(const struct cwin *w, struct rect *out)
+{
+    if (tray_is_wrapper(w->id, NULL))
+        return false;
+    struct client *c = client_find_frame(w->id);
+    if (c) {
+        if (gridmap_is_window(c->win))
+            return false;
+        *out = (struct rect){ w->x + w->bw + (c->x - c->frame_rect.x),
+                              w->y + w->bw + (c->y - c->frame_rect.y), c->w, c->h };
+        return true;
+    }
+    *out = (struct rect){ w->x, w->y, w->w + 2 * w->bw, w->h + 2 * w->bw };
+    return true;
+}
+
+/* A window in the mask: its frame dark (it covers what is below), its
+ * contents white. */
+static void mask_window(struct cwin *w)
+{
+    struct rect full = { w->x, w->y, w->w + 2 * w->bw, w->h + 2 * w->bw }, in;
+    draw_solid(full, 0, 0, 0, 1);
+    if (!content_rect(w, &in))
+        return;
+    glUseProgram(comp.prog_solid);
+    glUniform4f(comp.u_solid_rect, (GLfloat)in.x, (GLfloat)in.y, (GLfloat)in.w, (GLfloat)in.h);
+    glUniform4f(comp.u_solid_color, 1, 1, 1, 1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, unit_quad);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
 static void draw_window(struct cwin *w)
 {
+    if (comp.mask_mode) {
+        if (w->tex)
+            mask_window(w);
+        return;
+    }
     if (!w->tex)
         return;
     glUseProgram(comp.prog_tex);
@@ -980,7 +1055,10 @@ static void draw_tri(const int *p, uint32_t rgb)
     glUniform2f(comp.u_solid_screen, (GLfloat)comp.sw, (GLfloat)comp.sh);
     glUniform2f(comp.u_solid_shift, comp.shift_x, comp.shift_y);
     glUniform4f(comp.u_solid_rect, 0, 0, 1, 1);
-    set_color(comp.u_solid_color, rgb, 1.0f);
+    if (comp.mask_mode)
+        glUniform4f(comp.u_solid_color, 0, 0, 0, 1);
+    else
+        set_color(comp.u_solid_color, rgb, 1.0f);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
@@ -1013,6 +1091,8 @@ static void draw_ops(const struct deco *d, struct font *f)
 /* Decorations for a framed client, on top of its frame's texture. */
 static void draw_decorations(struct cwin *w)
 {
+    if (comp.mask_mode)
+        return; /* the frame is already dark in the mask */
     struct client *c = client_find_frame(w->id);
     if (!c || !client_decorated(c) || !wm.theme)
         return;
@@ -1098,6 +1178,12 @@ static bool output_exists(const struct output *o)
 static bool fx_enabled(void)
 {
     return comp.active && comp.policy.user;
+}
+
+/* `effects_windows yes`: the effects cover window contents too. */
+static bool effects_on_windows(void)
+{
+    return wm.config && wm.config->effects_windows;
 }
 
 static int anim_ms(void)
@@ -1267,8 +1353,11 @@ void comp_overlay_opened(void)
  * side, both moved along the direction of travel. */
 static void draw_scene(void)
 {
-    draw_background();
-    draw_bars();
+    /* The mask starts dark, which is what the background and bars are. */
+    if (!comp.mask_mode) {
+        draw_background();
+        draw_bars();
+    }
     struct cwin *w;
     if (!comp.tr.active) {
         /* Profile slots still waiting for their windows. */
@@ -1295,12 +1384,17 @@ static void draw_scene(void)
         if (slides_with_node(w))
             draw_cwin(w);
     comp.shift_x = comp.shift_y = 0;
-    /* The old node's picture. */
-    glUseProgram(comp.prog_copy);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, comp.snap.tex);
-    post_quad(comp.u_copy_dst, comp.u_copy_src, (struct rect){ a.x + ox, a.y + oy, a.w, a.h },
-              comp.sw, comp.sh, a, comp.snap.w, comp.snap.h);
+    /* The old node's picture (or, for the mask, its mask). */
+    struct rect old = { a.x + ox, a.y + oy, a.w, a.h };
+    if (comp.mask_mode && !comp.tr.has_mask) {
+        draw_solid(old, 0, 0, 0, 1);
+    } else {
+        const struct fbo *src = comp.mask_mode ? &comp.snap_mask : &comp.snap;
+        glUseProgram(comp.prog_copy);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, src->tex);
+        post_quad(comp.u_copy_dst, comp.u_copy_src, old, comp.sw, comp.sh, a, src->w, src->h);
+    }
     /* The seam between the two nodes. */
     if (wm.theme) {
         uint32_t seam = wm.theme->unfocused.border;
@@ -1332,6 +1426,7 @@ static GLuint build_glow(void)
     glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_a.fb);
     glUseProgram(comp.prog_down);
     glUniform2f(comp.u_down_texel, 1.0f / (GLfloat)comp.sw, 1.0f / (GLfloat)comp.sh);
+    glUniform1f(comp.u_down_use_mask, comp.masked ? 1.0f : 0.0f);
     glBindTexture(GL_TEXTURE_2D, comp.scene.tex);
     post_quad(comp.u_down_dst, comp.u_down_src, full, gw, gh,
               (struct rect){ 0, 0, comp.sw, comp.sh }, comp.sw, comp.sh);
@@ -1366,6 +1461,10 @@ static void final_quad(struct rect r, double scale, GLuint glow)
 static void post_process(void)
 {
     glDisable(GL_BLEND);
+    /* The mask (or anything, unused) on unit 2 for both passes. */
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, comp.masked ? comp.mask.tex : comp.scene.tex);
+    glActiveTexture(GL_TEXTURE0);
     bool want_glow = false;
     struct output *o;
     list_for_each(o, &wm.outputs, link)
@@ -1381,6 +1480,7 @@ static void post_process(void)
     glUseProgram(comp.prog_final);
     glUniform1i(comp.u_fin_scene, 0);
     glUniform1i(comp.u_fin_glowtex, 1);
+    glUniform1f(comp.u_fin_use_mask, comp.masked ? 1.0f : 0.0f);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, glow ? glow : comp.scene.tex);
     glActiveTexture(GL_TEXTURE0);
@@ -1486,6 +1586,21 @@ void comp_node_transition(struct output *o, int dx, int dy)
     list_for_each(w, &comp.stack, link)
         if (slides_with_node(w) && !w->slide.active)
             draw_cwin(w);
+    /* Its mask too, so the old windows keep their own pixels as they go. */
+    comp.tr.has_mask = want_post() && !effects_on_windows() &&
+                       fbo_ensure(&comp.snap_mask, comp.sw, comp.sh);
+    if (comp.tr.has_mask) {
+        glBindFramebuffer(GL_FRAMEBUFFER, comp.snap_mask.fb);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_BLEND);
+        comp.mask_mode = true;
+        list_for_each(w, &comp.stack, link)
+            if (slides_with_node(w) && !w->slide.active)
+                draw_cwin(w);
+        comp.mask_mode = false;
+        glEnable(GL_BLEND);
+    }
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     /* Slide along the main axis of travel only. */
@@ -1603,6 +1718,20 @@ static void render(void)
     bool running = animations_step();
     bool post = want_post() && fbo_ensure(&comp.scene, comp.sw, comp.sh);
     comp.fx_drawn = post;
+    comp.masked = post && !effects_on_windows() && fbo_ensure(&comp.mask, comp.sw, comp.sh);
+    if (comp.masked) {
+        /* Where windows show their own contents, drawn exactly like the
+         * scene (slides, stacking, overlays on top). */
+        glBindFramebuffer(GL_FRAMEBUFFER, comp.mask.fb);
+        glViewport(0, 0, comp.sw, comp.sh);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnableVertexAttribArray(0);
+        glDisable(GL_BLEND);
+        comp.mask_mode = true;
+        draw_scene();
+        comp.mask_mode = false;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, post ? comp.scene.fb : 0);
     glViewport(0, 0, comp.sw, comp.sh);
     uint32_t bg = wm.theme ? wm.theme->background : 0x010803;
@@ -1910,6 +2039,8 @@ void comp_fini(void)
         fbo_free(&comp.glow_a);
         fbo_free(&comp.glow_b);
         fbo_free(&comp.snap);
+        fbo_free(&comp.mask);
+        fbo_free(&comp.snap_mask);
         eglMakeCurrent(comp.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (comp.surf)
             eglDestroySurface(comp.dpy, comp.surf);
@@ -1969,6 +2100,8 @@ void comp_dump(struct json_writer *w)
     jw_key(w, "auto_off"); jw_bool(w, comp.policy.auto_off);
     jw_key(w, "battery_low"); jw_bool(w, comp.policy.low);
     jw_key(w, "unavailable"); jw_bool(w, comp.fbo_failed);
+    jw_key(w, "windows"); jw_bool(w, effects_on_windows());
+    jw_key(w, "masked"); jw_bool(w, comp.active && comp.masked);
     struct fx_params p = fx_params_for(wm.theme, wm.focus_out ? wm.focus_out->scale : 1);
     jw_key(w, "scanlines"); jw_num(w, p.scan_dark);
     jw_key(w, "scan_period"); jw_int(w, p.scan_period);
