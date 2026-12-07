@@ -599,6 +599,23 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             add_error(p, "compositor_backend takes auto, pixmap or copy");
         else
             snprintf(c->compositor_backend, sizeof c->compositor_backend, "%s", w.v[1]);
+    } else if (!strcmp(d, "effects")) {
+        if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
+            add_error(p, "effects takes yes or no");
+        else
+            c->effects = !strcmp(w.v[1], "yes");
+    } else if (!strcmp(d, "effects_battery") || !strcmp(d, "animation_ms")) {
+        bool batt = !strcmp(d, "effects_battery");
+        int max = batt ? 100 : 1000;
+        char *end = NULL;
+        long v = w.n == 2 ? strtol(w.v[1], &end, 10) : -1;
+        if (!end || *end || v < 0 || v > max)
+            add_error(p, batt ? "effects_battery takes a percentage 0-100 (0 = never)"
+                              : "animation_ms takes 0-1000 (0 = no animation)");
+        else if (batt)
+            c->effects_battery = (int)v;
+        else
+            c->animation_ms = (int)v;
     } else if (!strcmp(d, "focus_follows_mouse")) {
         if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
             add_error(p, "focus_follows_mouse takes yes or no");
@@ -709,6 +726,9 @@ static struct config *config_new(void)
     c->focus_follows_mouse = true;
     c->floating_modifier = MOD_4;
     c->compositor = true;
+    c->effects = true;
+    c->effects_battery = 20;
+    c->animation_ms = 150;
     c->font_size = 9;
     /* The agreed default bar: grid, Wi-Fi, battery, volume, clock. */
     c->bar.side = BAR_TOP;

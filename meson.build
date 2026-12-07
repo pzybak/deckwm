@@ -61,6 +61,7 @@ core_src = files(
   'src/buf.c',
   'src/config.c',
   'src/deco.c',
+  'src/fx.c',
   'src/grid.c',
   'src/procstat.c',
   'src/status.c',

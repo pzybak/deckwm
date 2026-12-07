@@ -12,6 +12,8 @@ cat >"$DECKWM_TEST_TMP/cfg" <<EOF
 bar position top
 output R bar left
 tray KeepColors original
+# Exact colors below; effects are tested in effects.sh.
+effects no
 EOF
 mon monitor-add L 1920x1080+0+0 309x174
 mon monitor-add R 960x1080+1920+0 254x286

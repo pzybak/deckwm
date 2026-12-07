@@ -58,6 +58,9 @@ spawn_client() {
     name=$1
     shift
     out="$DECKWM_TEST_TMP/$name.id"
+    # A name used before leaves its file; the background job truncates it
+    # only when it gets going, so don't read the stale one.
+    rm -f "$out"
     "$DECKWM_TESTCLIENT" "$@" >"$out" 2>"$DECKWM_TEST_TMP/$name.log" &
     eval "${name}_PID=$!"
     tries=100

@@ -16,7 +16,7 @@ struct ice_state {
     pid_t pid;              /* launched process awaiting a window */
     uint64_t launched_ms;
     bool shown;
-    int anim_step;          /* slide-in progress, 0 = done */
+    bool slide_in;          /* slide in the next time it is placed */
 };
 
 /* Mouse. Return true if the event started or belongs to a drag. */

@@ -34,6 +34,17 @@ bindsym $mod+Shift+q kill
 bindsym $mod+Shift+c reload
 bindsym $mod+Shift+e exit
 
+# Effects: the theme's scanlines, glow and vignette, and the slides when
+# you change node or summon an ICE panel. $mod+x switches them off and on.
+# They switch off by themselves when the battery runs below
+# effects_battery percent (0 = never) and come back on the charger.
+bindsym $mod+x effects toggle
+effects yes
+effects_battery 20
+# Length of the slides in milliseconds; 0 turns motion off but keeps the
+# look.
+animation_ms 150
+
 # The grid: arrows jack in to the neighboring node, Shift+arrows carry the
 # focused window there. Nodes appear when you move into empty space.
 bindsym $mod+Left jack left

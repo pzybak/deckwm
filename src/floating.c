@@ -1,5 +1,6 @@
 #include "floating.h"
 #include "client.h"
+#include "comp.h"
 #include "config.h"
 #include "log.h"
 #include "loop.h"
@@ -181,12 +182,9 @@ void scratchpad_show(void)
 /* ---------- ICE panels ---------- */
 
 #define ICE_LAUNCH_TIMEOUT_MS 10000
-#define ICE_ANIM_STEPS 6
-#define ICE_ANIM_TICK_MS 16
 
 static struct ice_state *ices;
 static size_t nices;
-static struct loop_timer *anim_timer;
 
 size_t ice_count(void)
 {
@@ -256,8 +254,6 @@ void ice_fini(void)
     free(ices);
     ices = NULL;
     nices = 0;
-    loop_timer_destroy(anim_timer);
-    anim_timer = NULL;
 }
 
 static struct rect ice_rect(const struct ice_def *d)
@@ -276,18 +272,19 @@ static struct rect ice_rect(const struct ice_def *d)
     return r;
 }
 
-static void anim_tick(void *data)
+/* Panels slide from the edge they hang off, under the bar, and are cut
+ * off at the work area so they never cover it. Centered ones drop a
+ * little and fade. The window itself is already in place: only the
+ * picture moves, so typing goes to the panel at once. */
+static void ice_slide(struct ice_state *s, const struct ice_def *d, bool out)
 {
-    bool running = false;
-    for (size_t i = 0; i < nices; i++) {
-        if (ices[i].anim_step > 0) {
-            ices[i].anim_step--;
-            running = running || ices[i].anim_step > 0;
-        }
-    }
-    ice_arrange();
-    if (!running)
-        loop_timer_arm(anim_timer, 0, 0);
+    if (!s->c || !s->c->frame)
+        return;
+    struct rect r = s->c->float_rect, a = wm.workarea;
+    int dy = d->pos == ICE_TOP ? -(r.y + r.h - a.y)
+           : d->pos == ICE_BOTTOM ? a.y + a.h - r.y
+           : -r.h / 4;
+    comp_slide_window(s->c->frame, 0, dy, a.x, a.y, a.w, a.h, d->pos == ICE_CENTER, out);
 }
 
 void ice_arrange(void)
@@ -302,25 +299,15 @@ void ice_arrange(void)
             continue;
         }
         struct rect r = ice_rect(d);
-        /* Slide in from the edge it is attached to. */
-        int travel = d->pos == ICE_CENTER ? r.h / 4 : r.h + wm.lp.gap;
-        int off = travel * s->anim_step / ICE_ANIM_STEPS;
-        r.y += d->pos == ICE_BOTTOM ? off : -off;
         s->c->float_rect = r;
         client_place(s->c, r);
         client_show(s->c, true);
         client_raise(s->c);
+        if (s->slide_in) {
+            s->slide_in = false;
+            ice_slide(s, d, false);
+        }
     }
-}
-
-static void start_anim(struct ice_state *s)
-{
-    if (!anim_timer)
-        anim_timer = loop_timer_create(wm.loop, anim_tick, NULL);
-    if (!anim_timer)
-        return;
-    s->anim_step = ICE_ANIM_STEPS;
-    loop_timer_arm(anim_timer, ICE_ANIM_TICK_MS, ICE_ANIM_TICK_MS);
 }
 
 bool ice_toggle(const char *name)
@@ -340,6 +327,7 @@ bool ice_toggle(const char *name)
         return true;
     }
     if (s->shown && wm.focus == s->c) {
+        ice_slide(s, d, true);
         s->shown = false;
         ice_arrange();
         wm_focus(wm_next_focus_candidate());
@@ -347,7 +335,7 @@ bool ice_toggle(const char *name)
     }
     if (!s->shown) {
         s->shown = true;
-        start_anim(s);
+        s->slide_in = true;
     }
     ice_arrange();
     wm_focus(s->c);
@@ -410,7 +398,7 @@ bool ice_capture(struct client *c)
         c->floating = true;
         c->node = NULL;
         log_debug("ice %s: captured 0x%08x", s->name, c->win);
-        start_anim(s);
+        s->slide_in = true;
         return true;
     }
     return false;
