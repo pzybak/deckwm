@@ -108,10 +108,21 @@ static bool c_focus(struct cmd_ctx *ctx, const struct words *w)
     const char *arg = w->v[1];
     enum direction dir;
     bool is_dir = direction_from_name(arg, &dir);
-    if (!is_dir && strcmp(arg, "parent") && strcmp(arg, "child"))
-        return cmd_fail(ctx, "focus takes left, right, up, down, parent or child");
+    char *end;
+    long tag = strtol(arg, &end, 10);
+    bool is_tag = *arg && !*end;
+    if (!is_dir && !is_tag && strcmp(arg, "parent") && strcmp(arg, "child"))
+        return cmd_fail(ctx, "focus takes left, right, up, down, parent, child or a window number");
     if (ctx->dry_run)
         return true;
+    if (is_tag) {
+        /* The number in a window's header. */
+        struct client *c = wm_client_by_tag((int)tag);
+        if (!c)
+            return cmd_fail(ctx, "no window %ld on this node", tag);
+        wm_focus(c);
+        return true;
+    }
     if (is_dir && wm.focus && !wm.focus->con && !wm.focus_con) {
         /* From a floating window or ICE panel, a direction drops back to
          * the tiled windows underneath. */
@@ -544,7 +555,7 @@ const struct cmd_def cmd_table[] = {
     { "restart", 0, 0, c_restart, "restart" },
     { "screenshot", 1, 1, c_screenshot, "screenshot /path/to/file.ppm" },
     { "kill", 0, 1, c_kill, "kill [window|client]" },
-    { "focus", 1, 1, c_focus, "focus left|right|up|down|parent|child" },
+    { "focus", 1, 1, c_focus, "focus left|right|up|down|parent|child|N" },
     { "move", 1, 1, c_move, "move left|right|up|down|scratchpad" },
     { "split", 1, 1, c_split, "split h|v|toggle" },
     { "layout", 1, 2, c_layout, "layout splith|splitv|tabbed|stacking|toggle [split|all]" },

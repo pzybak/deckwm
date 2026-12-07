@@ -11,6 +11,7 @@
 #include "spawn.h"
 #include "text.h"
 
+#include <math.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -276,7 +277,7 @@ void wm_arrange(void)
         struct output *o = n->output;
         bool shown = o != NULL;
         if (shown) {
-            tree_layout(n->ws, o->workarea, o->rect, &wm.lp);
+            tree_layout(n->ws, o->workarea, o->rect, &o->lp);
             apply_tiled(n->ws);
         } else {
             /* Hidden node: nothing of it is visible. */
@@ -316,8 +317,13 @@ void wm_frame_damaged(struct client *c)
 {
     if (!c->frame)
         return;
-    uint32_t px = c->urgent ? wm.colors.urgent
-                : c == wm.focus ? wm.colors.focused : wm.colors.unfocused;
+    /* With the compositor the frame is only a backdrop; it draws the
+     * decorations itself. Without it, the frame color is all there is. */
+    const struct theme *t = wm.theme;
+    uint32_t px = comp_active() ? t->background
+                : c->urgent ? t->urgent.border
+                : c == wm.focus ? t->focused.border : t->unfocused.border;
+    comp_schedule();
     xcb_change_window_attributes(wm.conn, c->frame, XCB_CW_BACK_PIXEL, &px);
     xcb_clear_area(wm.conn, 0, c->frame, 0, 0, 0, 0);
 }
@@ -379,6 +385,146 @@ void wm_set_focus_output(struct output *o)
     if (o->node)
         wm.cur = o->node;
     wm.workarea = o->workarea;
+    if (o->deco.header)
+        wm.deco = o->deco;
+    if (o->lp.tab_height)
+        wm.lp = o->lp;
+}
+
+/* ---------- theme ---------- */
+
+static int scaled(int px, double scale)
+{
+    int v = (int)lround(px * scale);
+    return px > 0 && v < 1 ? 1 : v;
+}
+
+void wm_apply_theme_to_outputs(void)
+{
+    const struct theme *t = wm.theme;
+    if (!t)
+        return;
+    const char *family = wm.config && wm.config->font ? wm.config->font : t->font;
+    double pt = wm.config ? wm.config->font_size : 9;
+    struct output *o;
+    list_for_each(o, &wm.outputs, link) {
+        double px = text_pt_to_px(pt, o->dpi > 0 ? o->dpi : 96);
+        struct font *f = font_open_visual(family, px);
+        if (!f) {
+            log_warn("font \"%s\" not found; using monospace", family);
+            f = font_open_visual("monospace", px);
+        }
+        font_close(o->font);
+        o->font = f;
+        int fh = f ? font_height(f) : (int)px;
+        double s = o->scale > 0 ? o->scale : 1;
+        o->pad = scaled(t->pad, s);
+        o->chamfer = t->shape == FRAME_CHAMFER ? scaled(t->chamfer, s) : 0;
+        o->deco.border = scaled(t->border, s);
+        o->deco.header = fh + 2 * scaled(3, s) + o->deco.border;
+        o->deco.footer = t->footer_right.n > 0 ? fh + scaled(2, s) : 0;
+        o->lp.gap = scaled(t->gap, s);
+        o->lp.tab_height = o->deco.header;
+        log_info("output %s: %.0f dpi, scale %.2f, font %s at %.1f px, header %d px",
+                 o->name, o->dpi, s, f ? font_family(f) : "?", px, o->deco.header);
+    }
+    if (wm.focus_out)
+        wm_set_focus_output(wm.focus_out);
+}
+
+void wm_apply_theme(void)
+{
+    const char *name = wm.config ? wm.config->theme : "phosphor-green";
+    struct theme *t = theme_load(name);
+    if (!t) {
+        log_warn("using the built-in phosphor-green theme");
+        t = theme_fallback();
+    }
+    theme_free(wm.theme);
+    wm.theme = t;
+    wm_apply_theme_to_outputs();
+    struct client *c;
+    list_for_each(c, &wm.clients, link)
+        wm_frame_damaged(c);
+}
+
+struct output *wm_output_for(const struct client *c)
+{
+    if (c && c->node && c->node->output)
+        return c->node->output;
+    return wm.focus_out;
+}
+
+const struct deco_metrics *wm_deco_for(const struct client *c)
+{
+    struct output *o = wm_output_for(c);
+    return o && o->deco.header ? &o->deco : &wm.deco;
+}
+
+static int tag_rec(const struct con *con, const struct client *want, int *n)
+{
+    if (con->type == CON_WINDOW) {
+        if (con->client)
+            ++*n;
+        return con->client == want ? *n : 0;
+    }
+    const struct con *ch;
+    list_for_each(ch, &con->children, link) {
+        int r = tag_rec(ch, want, n);
+        if (r)
+            return r;
+    }
+    return 0;
+}
+
+int wm_client_tag(const struct client *c)
+{
+    if (!c->node)
+        return 0;
+    int n = 0, r = tag_rec(c->node->ws, c, &n);
+    if (r)
+        return r;
+    const struct client *f;
+    list_for_each(f, &c->node->floating, float_link) {
+        n++;
+        if (f == c)
+            return n;
+    }
+    return 0;
+}
+
+struct client *wm_client_by_tag(int tag)
+{
+    struct client *c;
+    list_for_each(c, &wm.clients, link)
+        if (c->node == wm.cur && wm_client_tag(c) == tag)
+            return c;
+    return NULL;
+}
+
+/* Every 2 s, sample CPU, memory and disk for windows on screen. */
+static void sample_stats(void *data)
+{
+    uint64_t now = loop_now_ms();
+    bool changed = false, any = false;
+    struct client *c;
+    list_for_each(c, &wm.clients, link)
+        any = any || (c->visible && c->pid > 0);
+    if (!any)
+        return;
+    /* One pass over /proc, then each window adds up its process tree. */
+    static struct proc_table table;
+    if (!procstat_scan("/proc", &table))
+        return;
+    list_for_each(c, &wm.clients, link) {
+        if (!c->visible || c->pid <= 0)
+            continue;
+        c->stats.pid = c->pid;
+        if (procstat_sample_tree(&table, &c->stats, now))
+            changed = true;
+    }
+    if (changed)
+        comp_schedule();
 }
 
 /* Floating windows keep their place relative to the output when a node
@@ -894,6 +1040,7 @@ void wm_reload(void)
     wm.config = cfg;
     apply_config();
     ice_sync_config(cfg);
+    wm_apply_theme();
     wm_arrange();
     run_execs(cfg->exec_always, cfg->nexec_always);
     log_info("config reloaded (%zu bindings, %zu errors)", cfg->nbindings, cfg->nerrors);
@@ -1003,6 +1150,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
 {
     list_init(&wm.clients);
     list_init(&wm.scratchpad);
+    list_init(&wm.outputs);
     wm.config_path = config_path;
     int screen_num;
     wm.conn = xcb_connect(display, &screen_num);
@@ -1038,9 +1186,9 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
         return -1;
     }
     /* Placeholders until themes supply these (phosphor-green). */
+    /* Until the theme is applied to an output. */
     wm.lp = (struct layout_params){ .gap = 8, .tab_height = 22 };
     wm.deco = (struct deco_metrics){ .border = 1, .header = 22, .footer = 0 };
-    wm.colors = (struct frame_colors){ 0x33ff66, 0x1c8a3a, 0xffffff };
 
     wm.config = wm_load_config(config_path);
     if (!wm.config)
@@ -1050,6 +1198,10 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     const char *fontdir = access(DECKWM_FONT_DIR, R_OK) == 0 ? DECKWM_FONT_DIR
                                                               : DECKWM_SOURCE_FONT_DIR;
     text_add_font_dir(fontdir);
+    wm_apply_theme();
+    wm.stats_timer = loop_timer_create(wm.loop, sample_stats, NULL);
+    if (wm.stats_timer)
+        loop_timer_arm(wm.stats_timer, 500, 2000);
     /* The first output starts in the middle of the grid so every
      * direction is open; others get the nearest free nodes. */
     grid_init(&wm.grid, wm.config->grid_cols, wm.config->grid_rows);
@@ -1069,6 +1221,9 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     keys_grab(wm.config);
     /* Without a compositor deckwm still works, just without effects. */
     comp_init();
+    struct client *fc;
+    list_for_each(fc, &wm.clients, link)
+        wm_frame_damaged(fc);
     xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(wm.conn,
         xcb_query_pointer(wm.conn, wm.root), NULL);
     if (qp) {
@@ -1122,6 +1277,8 @@ void wm_fini(void)
     keys_fini();
     ice_fini();
     outputs_fini();
+    loop_timer_destroy(wm.stats_timer);
+    theme_free(wm.theme);
     if (wm.grid.nodes.next)
         grid_fini(&wm.grid);
     config_free(wm.config);

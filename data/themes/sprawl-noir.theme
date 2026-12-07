@@ -1,0 +1,51 @@
+# sprawl-noir: near-black glass, ice-blue focus, magenta for anything that
+# needs your attention. Chamfered corners, //-separated fields, a faint grid.
+name sprawl-noir
+font Share Tech Mono
+
+frame chamfer
+chamfer 14
+border 1
+gap 8
+padding 8
+separator " // "
+title_separator " // "
+class_case upper
+tag plain
+
+color background #06080d
+color grid #0d1520
+grid 32
+color footer #5f8aa0
+# Alerts turn the field magenta and light the corner notch.
+color alert #ff2e88
+
+color focused.border #8fe3ff
+color focused.header #8fe3ff
+color focused.text #06080d
+color focused.tag none
+color focused.tagtext #06080d
+
+color unfocused.border #2c4a5c
+color unfocused.header none
+color unfocused.text #5f8aa0
+color unfocused.tag none
+color unfocused.tagtext #5f8aa0
+
+color urgent.border #ff2e88
+color urgent.header #3a0f22
+color urgent.text #ff2e88
+color urgent.tag none
+color urgent.tagtext #ff2e88
+
+header.left tag class title
+header.right io cpu mem pid
+footer.right size
+
+alert cpu 50
+alert mem 2048
+alert io 20480
+
+effect scanlines 0.25
+effect glow 1.1
+effect vignette 0

@@ -2,6 +2,7 @@
 #include "config.h"
 #include "grid.h"
 #include "log.h"
+#include "text.h"
 #include "wm.h"
 
 #include <math.h>
@@ -155,6 +156,7 @@ static void remove_output(struct output *o)
             wm.focus_out = NULL;
         list_remove(&o->link);
         free(o->name);
+        font_close(o->font);
         free(o);
         wm_refresh_node(n); /* stays if it holds windows */
         return;
@@ -163,6 +165,7 @@ static void remove_output(struct output *o)
         wm.focus_out = NULL;
     list_remove(&o->link);
     free(o->name);
+    font_close(o->font);
     free(o);
 }
 
@@ -202,6 +205,14 @@ static size_t query_monitors(struct mon *out, size_t max)
                 mo->r = (struct rect){ m->x, m->y, m->width, m->height };
                 mo->mm_w = (int)m->width_in_millimeters;
                 mo->mm_h = (int)m->height_in_millimeters;
+                /* Some drivers (and Xvfb) report no physical size; take
+                 * the screen's, in proportion to this monitor's share. */
+                if (mo->mm_w == 0 && wm.screen->width_in_pixels)
+                    mo->mm_w = wm.screen->width_in_millimeters * m->width /
+                               wm.screen->width_in_pixels;
+                if (mo->mm_h == 0 && wm.screen->height_in_pixels)
+                    mo->mm_h = wm.screen->height_in_millimeters * m->height /
+                               wm.screen->height_in_pixels;
                 mo->primary = m->primary;
                 mo->automatic = m->automatic;
             }
@@ -288,6 +299,11 @@ void outputs_update(void)
         o->primary = mons[i].primary;
         double cs = configured_scale(o->name);
         o->scale = cs > 0 ? cs : output_scale_for(o->rect.w, o->mm_w);
+        /* Text uses the real density (157 dpi on a T490), so 9 pt is 9 pt;
+         * a configured scale overrides it. */
+        o->dpi = cs > 0 ? 96.0 * cs
+               : (o->mm_w > 0 && o->scale > 1.0) ? o->rect.w / (o->mm_w / 25.4)
+               : 96.0 * o->scale;
     }
     wm.screen_rect = (struct rect){ 0, 0, wm.screen->width_in_pixels,
                                     wm.screen->height_in_pixels };
@@ -313,13 +329,14 @@ void outputs_update(void)
     list_for_each(o, &wm.outputs, link)
         if (o->node)
             wm_refresh_node(o->node);
+    /* Sizes depend on each output's density. */
+    wm_apply_theme_to_outputs();
     wm_set_focus_output(wm.focus_out);
     wm_update_struts();
 }
 
 void outputs_init(void)
 {
-    list_init(&wm.outputs);
     const xcb_query_extension_reply_t *ext = xcb_get_extension_data(wm.conn, &xcb_randr_id);
     if (ext && ext->present) {
         xcb_randr_query_version_reply_t *v = xcb_randr_query_version_reply(
@@ -347,6 +364,7 @@ void outputs_fini(void)
     list_for_each_safe(o, tmp, &wm.outputs, link) {
         list_remove(&o->link);
         free(o->name);
+        font_close(o->font);
         free(o);
     }
 }

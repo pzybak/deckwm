@@ -1,0 +1,45 @@
+# phosphor-amber: a P3 amber monitor. Same layout as phosphor-green.
+name phosphor-amber
+font VT323
+
+frame square
+border 1
+gap 8
+padding 6
+separator " ░ "
+title_separator " :: "
+tag inverted
+
+color background #0a0600
+color footer #a86f00
+color alert #ffb000
+
+color focused.border #ffb000
+color focused.header none
+color focused.text #ffb000
+color focused.tag #ffb000
+color focused.tagtext #0a0600
+
+color unfocused.border #a86f00
+color unfocused.header none
+color unfocused.text #a86f00
+color unfocused.tag none
+color unfocused.tagtext #a86f00
+
+color urgent.border #ffb000
+color urgent.header #5c3d00
+color urgent.text #ffb000
+color urgent.tag #ffb000
+color urgent.tagtext #0a0600
+
+header.left tag class title
+header.right pid cpu mem io
+footer.right size
+
+alert cpu 50
+alert mem 2048
+alert io 20480
+
+effect scanlines 0.45
+effect glow 1.4
+effect vignette 0.75

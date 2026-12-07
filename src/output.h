@@ -3,6 +3,7 @@
 #ifndef DECKWM_OUTPUT_H
 #define DECKWM_OUTPUT_H
 
+#include "client.h"
 #include "list.h"
 #include "tree.h"
 
@@ -10,6 +11,7 @@
 #include <xcb/xcb.h>
 
 struct node;
+struct font;
 
 struct output {
     struct list link;       /* wm.outputs */
@@ -18,8 +20,14 @@ struct output {
     struct rect workarea;   /* rect minus dock struts */
     int mm_w, mm_h;
     double scale;           /* deckwm's own UI scale on this output */
+    double dpi;
     bool primary;
     struct node *node;      /* node shown here */
+    /* Theme sizes worked out for this output's density. */
+    struct font *font;
+    struct deco_metrics deco;
+    struct layout_params lp;
+    int pad, chamfer;
 };
 
 /* Query RandR, create outputs and give each one a node. */

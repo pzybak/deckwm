@@ -1,7 +1,9 @@
 #include "comp.h"
 #include "atoms.h"
 #include "config.h"
+#include "deco.h"
 #include "json.h"
+#include "text.h"
 #include "log.h"
 #include "loop.h"
 #include "wm.h"
@@ -119,6 +121,200 @@ static const char *fs_solid_src =
     "precision mediump float;\n"
     "uniform vec4 color;\n"
     "void main() { gl_FragColor = color; }\n";
+
+/* Text: positions in pixels, coverage from a luminance atlas. */
+static const char *vs_text_src =
+    "attribute vec2 pos;\n"
+    "attribute vec2 uv;\n"
+    "uniform vec2 screen;\n"
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, 1.0 - pos.y / screen.y * 2.0, 0.0, 1.0);\n"
+    "  v_uv = uv;\n"
+    "}\n";
+
+static const char *fs_text_src =
+    "precision mediump float;\n"
+    "uniform sampler2D tex;\n"
+    "uniform vec4 color;\n"
+    "varying vec2 v_uv;\n"
+    "void main() { gl_FragColor = color * texture2D(tex, v_uv).r; }\n";
+
+#define ATLAS_SIZE 1024
+
+static GLuint compile(GLenum type, const char *src);
+static void draw_solid(struct rect r, float cr, float cg, float cb, float ca);
+
+struct atlas_slot {
+    uint32_t gen;
+    int x, y;
+};
+
+static struct {
+    GLuint tex, prog;
+    GLint u_screen, u_color;
+    int shelf_x, shelf_y, shelf_h;
+    uint32_t gen;
+    GLfloat *verts;
+    size_t nverts, capverts;
+} atlas;
+
+static void glyph_freed(struct glyph *g)
+{
+    free(g->user);
+    g->user = NULL;
+}
+
+static bool atlas_init(void)
+{
+    GLuint v = compile(GL_VERTEX_SHADER, vs_text_src), f = compile(GL_FRAGMENT_SHADER, fs_text_src);
+    if (!v || !f)
+        return false;
+    atlas.prog = glCreateProgram();
+    glAttachShader(atlas.prog, v);
+    glAttachShader(atlas.prog, f);
+    glBindAttribLocation(atlas.prog, 0, "pos");
+    glBindAttribLocation(atlas.prog, 1, "uv");
+    glLinkProgram(atlas.prog);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    atlas.u_screen = glGetUniformLocation(atlas.prog, "screen");
+    atlas.u_color = glGetUniformLocation(atlas.prog, "color");
+    glGenTextures(1, &atlas.tex);
+    glBindTexture(GL_TEXTURE_2D, atlas.tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, ATLAS_SIZE, ATLAS_SIZE, 0, GL_LUMINANCE,
+                 GL_UNSIGNED_BYTE, NULL);
+    atlas.gen = 1;
+    text_set_glyph_free_hook(glyph_freed);
+    return true;
+}
+
+/* Make sure g is in the atlas; returns its slot or NULL if it can't fit. */
+static struct atlas_slot *atlas_place(struct glyph *g)
+{
+    struct atlas_slot *s = g->user;
+    if (s && s->gen == atlas.gen)
+        return s;
+    if (g->w > ATLAS_SIZE / 4 || g->h > ATLAS_SIZE / 4)
+        return NULL;
+    if (atlas.shelf_x + g->w + 1 > ATLAS_SIZE) {
+        atlas.shelf_x = 0;
+        atlas.shelf_y += atlas.shelf_h + 1;
+        atlas.shelf_h = 0;
+    }
+    if (atlas.shelf_y + g->h + 1 > ATLAS_SIZE) {
+        /* Full: start over; glyphs re-upload as they are drawn. */
+        atlas.gen++;
+        atlas.shelf_x = atlas.shelf_y = atlas.shelf_h = 0;
+    }
+    if (!s) {
+        s = calloc(1, sizeof *s);
+        if (!s)
+            return NULL;
+        g->user = s;
+    }
+    s->gen = atlas.gen;
+    s->x = atlas.shelf_x;
+    s->y = atlas.shelf_y;
+    atlas.shelf_x += g->w + 1;
+    if (g->h > atlas.shelf_h)
+        atlas.shelf_h = g->h;
+    /* Color glyphs (emoji) become their alpha: on-theme silhouettes. */
+    uint8_t *cov = g->pixels;
+    uint8_t *tmp = NULL;
+    if (g->color) {
+        tmp = malloc((size_t)g->w * (size_t)g->h);
+        if (!tmp)
+            return NULL;
+        for (int i = 0; i < g->w * g->h; i++)
+            tmp[i] = g->pixels[i * 4 + 3];
+        cov = tmp;
+    }
+    glBindTexture(GL_TEXTURE_2D, atlas.tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, s->x, s->y, g->w, g->h, GL_LUMINANCE,
+                    GL_UNSIGNED_BYTE, cov);
+    free(tmp);
+    return s;
+}
+
+static void verts_push(GLfloat x, GLfloat y, GLfloat u, GLfloat v)
+{
+    if (atlas.nverts + 4 > atlas.capverts) {
+        size_t cap = atlas.capverts ? atlas.capverts * 2 : 4096;
+        GLfloat *a = realloc(atlas.verts, cap * sizeof *a);
+        if (!a)
+            return;
+        atlas.verts = a;
+        atlas.capverts = cap;
+    }
+    atlas.verts[atlas.nverts++] = x;
+    atlas.verts[atlas.nverts++] = y;
+    atlas.verts[atlas.nverts++] = u;
+    atlas.verts[atlas.nverts++] = v;
+}
+
+static void set_color(GLint loc, uint32_t rgb, float a)
+{
+    glUniform4f(loc, (float)((rgb >> 16) & 0xff) / 255.0f * a,
+                (float)((rgb >> 8) & 0xff) / 255.0f * a, (float)(rgb & 0xff) / 255.0f * a, a);
+}
+
+/* Draw text with its left at x; glyphs that would cross x + clip_w are
+ * left out so text never spills into the next field. */
+static void draw_text(struct font *f, const char *s, int x, int baseline, int clip_w,
+                      uint32_t rgb)
+{
+    if (!f || !*s)
+        return;
+    struct shaped sh = text_shape(f, s, strlen(s));
+    /* Placing glyphs may restart the atlas; place all first, then emit. */
+    uint32_t gen = atlas.gen;
+    for (size_t i = 0; i < sh.n; i++)
+        if (sh.glyphs[i].g && sh.glyphs[i].g->pixels)
+            atlas_place(sh.glyphs[i].g);
+    if (gen != atlas.gen)
+        for (size_t i = 0; i < sh.n; i++)
+            if (sh.glyphs[i].g && sh.glyphs[i].g->pixels)
+                atlas_place(sh.glyphs[i].g);
+    atlas.nverts = 0;
+    for (size_t i = 0; i < sh.n; i++) {
+        struct glyph *g = sh.glyphs[i].g;
+        if (!g || !g->pixels)
+            continue;
+        int right = (i + 1 < sh.n ? sh.glyphs[i + 1].x : sh.width);
+        if (right > clip_w)
+            break;
+        struct atlas_slot *slot = g->user;
+        if (!slot || slot->gen != atlas.gen)
+            continue;
+        GLfloat x0 = (GLfloat)(x + sh.glyphs[i].x + g->left);
+        GLfloat y0 = (GLfloat)(baseline + sh.glyphs[i].y - g->top);
+        GLfloat x1 = x0 + (GLfloat)g->w, y1 = y0 + (GLfloat)g->h;
+        GLfloat u0 = (GLfloat)slot->x / ATLAS_SIZE, v0 = (GLfloat)slot->y / ATLAS_SIZE;
+        GLfloat u1 = (GLfloat)(slot->x + g->w) / ATLAS_SIZE;
+        GLfloat v1 = (GLfloat)(slot->y + g->h) / ATLAS_SIZE;
+        verts_push(x0, y0, u0, v0); verts_push(x1, y0, u1, v0); verts_push(x1, y1, u1, v1);
+        verts_push(x0, y0, u0, v0); verts_push(x1, y1, u1, v1); verts_push(x0, y1, u0, v1);
+    }
+    shaped_free(&sh);
+    if (!atlas.nverts)
+        return;
+    glUseProgram(atlas.prog);
+    glUniform2f(atlas.u_screen, (GLfloat)comp.sw, (GLfloat)comp.sh);
+    set_color(atlas.u_color, rgb, 1.0f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, atlas.tex);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), atlas.verts);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), atlas.verts + 2);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(atlas.nverts / 4));
+    glDisableVertexAttribArray(1);
+}
 
 static GLuint compile(GLenum type, const char *src)
 {
@@ -240,6 +436,8 @@ static bool egl_setup(void)
     comp.u_solid_rect = glGetUniformLocation(comp.prog_solid, "rect");
     comp.u_solid_color = glGetUniformLocation(comp.prog_solid, "color");
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &comp.max_tex);
+    if (!atlas_init())
+        return false;
     snprintf(comp.renderer, sizeof comp.renderer, "%s", (const char *)glGetString(GL_RENDERER));
     return true;
 }
@@ -544,6 +742,87 @@ static void draw_window(struct cwin *w)
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+static void draw_tri(const int *p, uint32_t rgb)
+{
+    GLfloat v[6];
+    for (int i = 0; i < 6; i++)
+        v[i] = (GLfloat)p[i];
+    glUseProgram(comp.prog_solid);
+    glUniform2f(comp.u_solid_screen, (GLfloat)comp.sw, (GLfloat)comp.sh);
+    glUniform4f(comp.u_solid_rect, 0, 0, 1, 1);
+    set_color(comp.u_solid_color, rgb, 1.0f);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+static void draw_rgb_rect(struct rect r, uint32_t rgb)
+{
+    draw_solid(r, (float)((rgb >> 16) & 0xff) / 255.0f, (float)((rgb >> 8) & 0xff) / 255.0f,
+               (float)(rgb & 0xff) / 255.0f, 1.0f);
+}
+
+static int measure_cb(void *ctx, const char *s)
+{
+    return text_width(ctx, s);
+}
+
+static struct deco deco_ops;
+
+/* Decorations for a framed client, on top of its frame's texture. */
+static void draw_decorations(struct cwin *w)
+{
+    struct client *c = client_find_frame(w->id);
+    if (!c || !client_decorated(c) || !wm.theme)
+        return;
+    struct output *o = wm_output_for(c);
+    if (!o || !o->font)
+        return;
+    const struct deco_metrics *dm = wm_deco_for(c);
+    struct deco_metrics_px m = {
+        .border = dm->border, .header = dm->header, .footer = dm->footer,
+        .pad = o->pad, .chamfer = o->chamfer, .ascent = font_ascent(o->font),
+    };
+    int cols = 0, rows = 0;
+    if (c->hints.inc_w > 1 && c->hints.inc_h > 1) {
+        cols = (c->w - c->hints.base_w) / c->hints.inc_w;
+        rows = (c->h - c->hints.base_h) / c->hints.inc_h;
+    }
+    struct deco_input in = {
+        .frame = { w->x, w->y, w->w + 2 * w->bw, w->h + 2 * w->bw },
+        .focused = c == wm.focus, .urgent = c->urgent, .tag = wm_client_tag(c),
+        .class = c->class, .title = c->title, .pid = c->pid, .stats = &c->stats,
+        .cols = cols, .rows = rows, .client_w = c->w, .client_h = c->h,
+    };
+    deco_build(&deco_ops, wm.theme, &m, &in, measure_cb, o->font);
+    for (size_t i = 0; i < deco_ops.n; i++) {
+        const struct deco_op *op = &deco_ops.ops[i];
+        switch (op->type) {
+        case DOP_RECT: draw_rgb_rect(op->r, op->color); break;
+        case DOP_TRI: draw_tri(op->pts, op->color); break;
+        case DOP_TEXT:
+            draw_text(o->font, deco_text(&deco_ops, op), op->r.x, op->r.y, op->r.w, op->color);
+            break;
+        }
+    }
+}
+
+static void draw_background(void)
+{
+    const struct theme *t = wm.theme;
+    if (!t || t->grid == THEME_NONE || t->grid_step <= 0)
+        return;
+    struct output *o;
+    list_for_each(o, &wm.outputs, link) {
+        int step = (int)(t->grid_step * (o->scale > 0 ? o->scale : 1));
+        if (step < 4)
+            continue;
+        for (int x = o->rect.x; x < o->rect.x + o->rect.w; x += step)
+            draw_rgb_rect((struct rect){ x, o->rect.y, 1, o->rect.h }, t->grid);
+        for (int y = o->rect.y; y < o->rect.y + o->rect.h; y += step)
+            draw_rgb_rect((struct rect){ o->rect.x, y, o->rect.w, 1 }, t->grid);
+    }
+}
+
 static double now_ms(void)
 {
     struct timespec ts;
@@ -579,20 +858,22 @@ static void render(void)
         return;
     double t0 = now_ms();
     glViewport(0, 0, comp.sw, comp.sh);
-    /* Background until themes and wallpapers arrive: phosphor black. */
-    glClearColor(0x01 / 255.0f, 0x08 / 255.0f, 0x03 / 255.0f, 1.0f);
+    uint32_t bg = wm.theme ? wm.theme->background : 0x010803;
+    glClearColor((float)((bg >> 16) & 0xff) / 255.0f, (float)((bg >> 8) & 0xff) / 255.0f,
+                 (float)(bg & 0xff) / 255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glEnableVertexAttribArray(0);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    draw_background();
     struct cwin *w;
     list_for_each(w, &comp.stack, link) {
         if (!w->mapped || w->input_only)
             continue;
         update_texture(w);
         draw_window(w);
+        draw_decorations(w);
     }
-    (void)draw_solid;
     if (comp.pending_shot) {
         glFinish();
         write_screenshot(comp.pending_shot);
@@ -884,6 +1165,11 @@ void comp_fini(void)
         shmdt(comp.shmaddr);
     free(comp.pending_shot);
     memset(&comp, 0, sizeof comp);
+    /* The free hook stays: it only releases slot memory, and fonts are
+     * closed after the compositor. */
+    free(atlas.verts);
+    memset(&atlas, 0, sizeof atlas);
+    deco_free(&deco_ops);
 }
 
 /* ---------- diagnostics ---------- */

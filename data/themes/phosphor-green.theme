@@ -1,0 +1,51 @@
+# phosphor-green: a P1 phosphor monitor. Monochrome green on black,
+# square single-line frames, an inverted tag block on the focused window.
+#
+# Sizes are pixels at 96 dpi; deckwm scales them for each monitor.
+# Fields: tag class title pid cpu mem io size
+name phosphor-green
+font VT323
+
+frame square
+border 1
+gap 8
+padding 6
+separator " ░ "
+title_separator " :: "
+tag inverted
+
+color background #010803
+color footer #1c8a3a
+# Alerts in a single-color theme show as an inverted block.
+color alert #33ff66
+
+color focused.border #33ff66
+color focused.header none
+color focused.text #33ff66
+color focused.tag #33ff66
+color focused.tagtext #010803
+
+color unfocused.border #1c8a3a
+color unfocused.header none
+color unfocused.text #1c8a3a
+color unfocused.tag none
+color unfocused.tagtext #1c8a3a
+
+color urgent.border #33ff66
+color urgent.header #0f5522
+color urgent.text #33ff66
+color urgent.tag #33ff66
+color urgent.tagtext #010803
+
+header.left tag class title
+header.right pid cpu mem io
+footer.right size
+
+# A field is highlighted past these: CPU %, resident MB, disk KB/s.
+alert cpu 50
+alert mem 2048
+alert io 20480
+
+effect scanlines 0.45
+effect glow 1.4
+effect vignette 0.75

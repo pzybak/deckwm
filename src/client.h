@@ -3,6 +3,7 @@
 #define DECKWM_CLIENT_H
 
 #include "list.h"
+#include "procstat.h"
 #include "tree.h"
 
 #include <stdbool.h>
@@ -52,6 +53,7 @@ struct client {
     bool no_decor;              /* _MOTIF_WM_HINTS asked for none */
     uint32_t bypass;            /* _NET_WM_BYPASS_COMPOSITOR: 0 any, 1 yes, 2 never */
     pid_t pid;                  /* 0 if unknown */
+    struct proc_stats stats;    /* CPU, memory, disk for the frame */
 };
 
 /* Decoration sizes (theme-dependent). */
@@ -76,6 +78,8 @@ struct rect client_inner_rect(const struct client *c, struct rect frame);
 struct rect client_outer_rect(const struct client *c, int x, int y, int w, int h);
 
 void client_set_fullscreen(struct client *c, bool on);
+/* Does this window get a frame header and border? */
+bool client_decorated(const struct client *c);
 void client_set_urgent(struct client *c, bool on);
 /* Move a client between tiling and floating. */
 void client_set_floating(struct client *c, bool on);
