@@ -297,6 +297,112 @@ static void parse_grid_max(struct parse_ctx *p, const char *v)
     p->cfg->grid_rows = rows;
 }
 
+static void parse_line(struct parse_ctx *p, const char *raw);
+
+static bool parse_dim(const char *s, int *v, bool *pct)
+{
+    char *end;
+    long n = strtol(s, &end, 10);
+    *pct = *end == '%';
+    if (*pct)
+        end++;
+    if (*end || n < 1 || (*pct && n > 100) || n > 10000)
+        return false;
+    *v = (int)n;
+    return true;
+}
+
+/* ice NAME key KEY [class CLASS] [size WxH] [position top|bottom|center]
+ *     exec COMMAND... */
+static void parse_ice(struct parse_ctx *p, struct words *w)
+{
+    struct ice_def d = { .w = 100, .h = 45, .w_pct = true, .h_pct = true, .pos = ICE_TOP };
+    const char *key = NULL;
+    if (w->n < 2) {
+        add_error(p, "ice needs a name");
+        return;
+    }
+    int i = 2;
+    for (; i < w->n; i++) {
+        const char *k = w->v[i];
+        const char *v = i + 1 < w->n ? w->v[i + 1] : NULL;
+        if (!strcmp(k, "exec")) {
+            if (!v) {
+                add_error(p, "ice %s: exec needs a command", w->v[1]);
+                return;
+            }
+            d.exec = (char *)words_rest(w, i + 1);
+            break;
+        }
+        if (!v) {
+            add_error(p, "ice %s: %s needs a value", w->v[1], k);
+            return;
+        }
+        i++;
+        if (!strcmp(k, "key")) {
+            key = v;
+        } else if (!strcmp(k, "class")) {
+            d.class = (char *)v;
+        } else if (!strcmp(k, "size")) {
+            char ws[16], hs[16];
+            if (sscanf(v, "%15[0-9%%]x%15[0-9%%]", ws, hs) != 2 ||
+                !parse_dim(ws, &d.w, &d.w_pct) || !parse_dim(hs, &d.h, &d.h_pct)) {
+                add_error(p, "ice %s: size must look like 100%%x45%% or 800x600", w->v[1]);
+                return;
+            }
+        } else if (!strcmp(k, "position")) {
+            if (!strcmp(v, "top")) d.pos = ICE_TOP;
+            else if (!strcmp(v, "bottom")) d.pos = ICE_BOTTOM;
+            else if (!strcmp(v, "center")) d.pos = ICE_CENTER;
+            else {
+                add_error(p, "ice %s: position is top, bottom or center", w->v[1]);
+                return;
+            }
+        } else {
+            add_error(p, "ice %s: unknown option %s", w->v[1], k);
+            return;
+        }
+    }
+    if (!d.exec) {
+        add_error(p, "ice %s needs exec COMMAND at the end", w->v[1]);
+        return;
+    }
+    struct config *c = p->cfg;
+    for (size_t k = 0; k < c->nice; k++) {
+        if (!strcmp(c->ice[k].name, w->v[1])) {
+            add_error(p, "ice %s is defined twice", w->v[1]);
+            return;
+        }
+    }
+    struct ice_def *arr = realloc(c->ice, (c->nice + 1) * sizeof *arr);
+    if (!arr)
+        return;
+    c->ice = arr;
+    d.name = strdup(w->v[1]);
+    d.exec = strdup(d.exec);
+    d.class = d.class ? strdup(d.class) : NULL;
+    c->ice[c->nice++] = d;
+    if (key) {
+        /* The key is an ordinary binding to "ice NAME". */
+        char line[256];
+        snprintf(line, sizeof line, "bindsym %s ice %s", key, d.name);
+        parse_line(p, line);
+    }
+}
+
+static uint16_t parse_modifier(const char *s)
+{
+    uint16_t mods;
+    const char *key;
+    size_t len;
+    /* "Mod4" parses as a key name with no modifiers; append a key. */
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, "%s+x", s);
+    if (!config_parse_keyspec(tmp, &mods, &key, &len) || !mods)
+        return 0;
+    return mods;
+}
+
 static void parse_line(struct parse_ctx *p, const char *raw)
 {
     struct config *c = p->cfg;
@@ -371,6 +477,14 @@ static void parse_line(struct parse_ctx *p, const char *raw)
             add_error(p, "grid.max needs one value like 8x6");
         else
             parse_grid_max(p, w.v[1]);
+    } else if (!strcmp(d, "ice")) {
+        parse_ice(p, &w);
+    } else if (!strcmp(d, "floating_modifier")) {
+        uint16_t m = w.n == 2 ? parse_modifier(w.v[1]) : 0;
+        if (!m)
+            add_error(p, "floating_modifier takes a modifier such as Mod4");
+        else
+            c->floating_modifier = m;
     } else if (!strcmp(d, "focus_follows_mouse")) {
         if (w.n != 2 || (strcmp(w.v[1], "yes") && strcmp(w.v[1], "no")))
             add_error(p, "focus_follows_mouse takes yes or no");
@@ -479,6 +593,7 @@ static struct config *config_new(void)
     c->grid_rows = 6;
     c->theme = strdup("phosphor-green");
     c->focus_follows_mouse = true;
+    c->floating_modifier = MOD_4;
     return c;
 }
 
@@ -541,6 +656,12 @@ void config_free(struct config *c)
         free(c->errors[i].msg);
     }
     free(c->errors);
+    for (size_t i = 0; i < c->nice; i++) {
+        free(c->ice[i].name);
+        free(c->ice[i].exec);
+        free(c->ice[i].class);
+    }
+    free(c->ice);
     free(c->theme);
     free(c->path);
     free(c);

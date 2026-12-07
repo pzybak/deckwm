@@ -19,6 +19,7 @@
     X(_NET_CLIENT_LIST_STACKING)        \
     X(_NET_ACTIVE_WINDOW)               \
     X(_NET_CLOSE_WINDOW)                \
+    X(_NET_WM_MOVERESIZE)               \
     X(_NET_NUMBER_OF_DESKTOPS)          \
     X(_NET_CURRENT_DESKTOP)             \
     X(_NET_DESKTOP_NAMES)               \

@@ -39,8 +39,24 @@ struct config_var {
     char *value;
 };
 
+enum ice_position { ICE_TOP, ICE_BOTTOM, ICE_CENTER };
+
+/* An ICE panel: a summoned floating window that follows you around. */
+struct ice_def {
+    char *name;
+    char *exec;
+    char *class;            /* match by WM_CLASS; NULL = by launched pid */
+    int w, h;               /* size: pixels, or percent of the work area */
+    bool w_pct, h_pct;
+    enum ice_position pos;
+};
+
 struct config {
     char *path;             /* main file, NULL for the built-in default */
+
+    struct ice_def *ice;
+    size_t nice;
+    uint16_t floating_modifier;     /* drag floating windows; default Mod4 */
 
     struct binding *bindings;
     size_t nbindings;

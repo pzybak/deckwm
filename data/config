@@ -79,6 +79,20 @@ bindsym $mod+w layout tabbed
 bindsym $mod+e layout toggle split
 bindsym $mod+f fullscreen toggle
 
+# Floating: toggle with Shift+space. Hold $mod and drag with the left
+# button to move a floating window, right button to resize it.
+floating_modifier $mod
+bindsym $mod+Shift+space floating toggle
+bindsym $mod+Shift+minus move scratchpad
+bindsym $mod+minus scratchpad show
+
+# ICE panels: summoned floating windows that drop over whatever node you
+# are on and follow you around the grid. Press the key again to dismiss.
+#   ice NAME key KEY [class CLASS] [size WxH] [position top|bottom|center]
+#       exec COMMAND
+# Without `class`, the panel takes the first window its command opens.
+ice term key $mod+grave size 100%x45% position top exec deckwm-terminal
+
 # Resize: Ctrl+h/l narrower/wider, Ctrl+j/k taller/shorter.
 bindsym $mod+Ctrl+h resize shrink width 5 ppt
 bindsym $mod+Ctrl+l resize grow width 5 ppt

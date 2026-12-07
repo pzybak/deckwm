@@ -31,7 +31,9 @@ struct client {
 
     bool floating;
     struct rect float_rect;     /* frame rectangle while floating */
-    struct list float_link;     /* wm.floating, bottom to top */
+    struct list float_link;     /* node floating list or wm.scratchpad */
+    bool scratch;               /* belongs to the scratchpad */
+    struct ice_state *ice;      /* this window is an ICE panel */
 
     bool visible;               /* frame mapped */
     bool fullscreen;

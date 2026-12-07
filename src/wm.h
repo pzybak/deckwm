@@ -33,6 +33,7 @@ struct wm {
 
     struct grid grid;
     struct node *cur;           /* node shown on the focused output */
+    struct list scratchpad;     /* hidden scratchpad windows */
 
     struct rect screen_rect;
     struct rect workarea;       /* screen minus dock struts */

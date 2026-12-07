@@ -3,6 +3,7 @@
 #include "buf.h"
 #include "commands.h"
 #include "config.h"
+#include "floating.h"
 #include "keys.h"
 #include "log.h"
 #include "spawn.h"
@@ -231,6 +232,7 @@ static void restack(void)
             else if (c->fullscreen && c->visible) layer = 4;
             else if (c->type == WTYPE_DOCK) layer = 3;
             else if (c->floating) continue; /* added below in float order */
+            else if (!c->node) continue;
             else layer = 1;
             if (layer == pass)
                 order[n++] = c->frame ? c->frame : c->win;
@@ -238,6 +240,10 @@ static void restack(void)
         if (pass == 2 && wm.cur) {
             list_for_each(c, &wm.cur->floating, float_link)
                 if (!c->fullscreen)
+                    order[n++] = c->frame;
+            /* ICE panels drop over everything on the node. */
+            list_for_each(c, &wm.clients, link)
+                if (c->ice && c->visible)
                     order[n++] = c->frame;
         }
     }
@@ -279,6 +285,7 @@ void wm_arrange(void)
             }
         }
     }
+    ice_arrange();
     restack();
     /* Mark the end of this layout pass in the request stream. */
     xcb_get_input_focus_cookie_t ck = xcb_get_input_focus(wm.conn);
@@ -318,7 +325,7 @@ void wm_focus(struct client *c)
     wm.focus_con = NULL;
     if (c && c->con)
         tree_focus(c->con);
-    if (c && c->floating) {
+    if (c && c->floating && c->node && !c->scratch) {
         /* Raise within the floating layer. */
         list_remove(&c->float_link);
         list_append(&c->node->floating, &c->float_link);
@@ -361,7 +368,11 @@ void wm_show_node(struct node *n)
     wm_refresh_node(n);
     wm_refresh_node(old);   /* may free it */
     wm_arrange();
-    wm_focus(wm_next_focus_candidate());
+    /* An open, focused ICE panel travels with you and keeps focus. */
+    if (wm.focus && wm.focus->ice && wm.focus->visible)
+        wm_focus(wm.focus);
+    else
+        wm_focus(wm_next_focus_candidate());
 }
 
 struct client *wm_next_focus_candidate(void)
@@ -587,6 +598,8 @@ static void on_client_message(const xcb_client_message_event_t *ev)
         }
     } else if (ev->type == atoms._NET_CLOSE_WINDOW) {
         client_close(c, false);
+    } else if (ev->type == atoms._NET_WM_MOVERESIZE) {
+        floating_moveresize_request(c, d);
     } else if (ev->type == atoms._NET_WM_DESKTOP) {
         struct node *dst = desktop_node(d[0]);
         if (dst && c->node) {
@@ -613,7 +626,7 @@ static void on_enter_notify(const xcb_enter_notify_event_t *ev)
     struct client *c = client_find(ev->event);
     if (!c)
         c = client_find_frame(ev->event);
-    if (c && c != wm.focus && c->node == wm.cur && c->visible)
+    if (c && c != wm.focus && (c->node == wm.cur || c->ice) && c->visible)
         wm_focus(c);
 }
 
@@ -625,6 +638,11 @@ static void on_button_press(const xcb_button_press_event_t *ev)
         c = client_find_frame(ev->event);
     if (c && c != wm.focus)
         wm_focus(c);
+    if (floating_button_press(ev, c)) {
+        /* Our drag owns the pointer now; the click isn't the app's. */
+        xcb_allow_events(wm.conn, XCB_ALLOW_ASYNC_POINTER, ev->time);
+        return;
+    }
     /* Hand the click on to the application. */
     xcb_allow_events(wm.conn, XCB_ALLOW_REPLAY_POINTER, ev->time);
 }
@@ -656,6 +674,8 @@ static void handle_event(xcb_generic_event_t *ev)
     case XCB_KEY_PRESS: on_key((void *)ev, false); break;
     case XCB_KEY_RELEASE: on_key((void *)ev, true); break;
     case XCB_BUTTON_PRESS: on_button_press((void *)ev); break;
+    case XCB_BUTTON_RELEASE: floating_button_release((void *)ev); break;
+    case XCB_MOTION_NOTIFY: floating_motion((void *)ev); break;
     case XCB_ENTER_NOTIFY: on_enter_notify((void *)ev); break;
     case XCB_MAP_REQUEST: on_map_request((void *)ev); break;
     case XCB_CONFIGURE_REQUEST: on_configure_request((void *)ev); break;
@@ -748,6 +768,7 @@ void wm_reload(void)
     config_free(wm.config);
     wm.config = cfg;
     apply_config();
+    ice_sync_config(cfg);
     wm_arrange();
     run_execs(cfg->exec_always, cfg->nexec_always);
     log_info("config reloaded (%zu bindings, %zu errors)", cfg->nbindings, cfg->nerrors);
@@ -855,6 +876,7 @@ static void adopt_existing(void)
 int wm_init(const char *display, const char *config_path)
 {
     list_init(&wm.clients);
+    list_init(&wm.scratchpad);
     wm.config_path = config_path;
     int screen_num;
     wm.conn = xcb_connect(display, &screen_num);
@@ -901,6 +923,7 @@ int wm_init(const char *display, const char *config_path)
     grid_init(&wm.grid, wm.config->grid_cols, wm.config->grid_rows);
     wm.cur = grid_ensure(&wm.grid, (wm.grid.cols - 1) / 2, (wm.grid.rows - 1) / 2);
     apply_config();
+    ice_sync_config(wm.config);
 
     xcb_grab_server(wm.conn);
     setup_ewmh();
@@ -952,6 +975,7 @@ void wm_fini(void)
         xcb_flush(wm.conn);
     }
     keys_fini();
+    ice_fini();
     if (wm.grid.nodes.next)
         grid_fini(&wm.grid);
     config_free(wm.config);

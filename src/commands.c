@@ -1,5 +1,6 @@
 #include "commands.h"
 #include "buf.h"
+#include "floating.h"
 #include "log.h"
 #include "spawn.h"
 #include "wm.h"
@@ -118,10 +119,32 @@ static bool c_focus(struct cmd_ctx *ctx, const struct words *w)
 static bool c_move(struct cmd_ctx *ctx, const struct words *w)
 {
     enum direction dir;
+    if (!strcmp(w->v[1], "scratchpad")) {
+        if (ctx->dry_run)
+            return true;
+        if (!wm.focus)
+            return cmd_fail(ctx, "no focused window");
+        scratchpad_move(wm.focus);
+        return true;
+    }
     if (!direction_from_name(w->v[1], &dir))
-        return cmd_fail(ctx, "move takes left, right, up or down");
+        return cmd_fail(ctx, "move takes left, right, up, down or scratchpad");
     if (ctx->dry_run)
         return true;
+    if (wm.focus && wm.focus->floating && !wm.focus_con) {
+        /* Nudge floating windows by a gap's worth of steps. */
+        struct client *c = wm.focus;
+        int step = 40;
+        struct rect *r = &c->float_rect;
+        switch (dir) {
+        case DIR_LEFT: r->x -= step; break;
+        case DIR_RIGHT: r->x += step; break;
+        case DIR_UP: r->y -= step; break;
+        case DIR_DOWN: r->y += step; break;
+        }
+        wm_arrange();
+        return true;
+    }
     struct con *sel = need_selection(ctx);
     if (!sel)
         return false;
@@ -397,7 +420,43 @@ static bool c_unpin(struct cmd_ctx *ctx, const struct words *w)
     return true;
 }
 
+static bool c_floating(struct cmd_ctx *ctx, const struct words *w)
+{
+    const char *arg = w->n > 1 ? w->v[1] : "toggle";
+    if (strcmp(arg, "toggle") && strcmp(arg, "enable") && strcmp(arg, "disable"))
+        return cmd_fail(ctx, "floating takes toggle, enable or disable");
+    if (ctx->dry_run)
+        return true;
+    struct client *c = wm.focus;
+    if (!c)
+        return cmd_fail(ctx, "no focused window");
+    bool on = !strcmp(arg, "toggle") ? !c->floating : !strcmp(arg, "enable");
+    client_set_floating(c, on);
+    return true;
+}
+
+static bool c_scratchpad(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (strcmp(w->v[1], "show"))
+        return cmd_fail(ctx, "usage: scratchpad show");
+    if (!ctx->dry_run)
+        scratchpad_show();
+    return true;
+}
+
+static bool c_ice(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (ctx->dry_run)
+        return true; /* panels are checked against the config at run time */
+    if (!ice_toggle(w->v[1]))
+        return cmd_fail(ctx, "no ICE panel named \"%s\"", w->v[1]);
+    return true;
+}
+
 const struct cmd_def cmd_table[] = {
+    { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
+    { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
+    { "ice", 1, 1, c_ice, "ice NAME" },
     { "jack", 1, 1, c_jack, "jack left|right|up|down|x,y|N" },
     { "carry", 1, 1, c_carry, "carry left|right|up|down|x,y|N" },
     { "name", 0, -1, c_name, "name [NAME]" },
@@ -409,7 +468,7 @@ const struct cmd_def cmd_table[] = {
     { "reload", 0, 0, c_reload, "reload" },
     { "kill", 0, 1, c_kill, "kill [window|client]" },
     { "focus", 1, 1, c_focus, "focus left|right|up|down|parent|child" },
-    { "move", 1, 1, c_move, "move left|right|up|down" },
+    { "move", 1, 1, c_move, "move left|right|up|down|scratchpad" },
     { "split", 1, 1, c_split, "split h|v|toggle" },
     { "layout", 1, 2, c_layout, "layout splith|splitv|tabbed|stacking|toggle [split|all]" },
     { "resize", 2, 7, c_resize, "resize grow|shrink width|height [N [px|ppt]]" },

@@ -1,5 +1,6 @@
 #include "client.h"
 #include "atoms.h"
+#include "floating.h"
 #include "log.h"
 #include "wm.h"
 
@@ -495,7 +496,8 @@ bool client_wants_float(const struct client *c)
 
 void client_set_floating(struct client *c, bool on)
 {
-    if (c->floating == on || c->type == WTYPE_DOCK || c->type == WTYPE_DESKTOP)
+    if (c->floating == on || c->type == WTYPE_DOCK || c->type == WTYPE_DESKTOP ||
+        c->ice || !c->node)
         return;
     if (on) {
         struct rect fr = c->frame_rect;
@@ -647,6 +649,15 @@ void client_manage(xcb_window_t win, bool at_startup)
                     XCB_MOD_MASK_ANY);
 
     bool floating = client_wants_float(c);
+    if (ice_capture(c)) {
+        free(geo);
+        client_update_net_wm_state(c);
+        wm_client_list_changed();
+        wm_arrange();
+        wm_focus(c);
+        log_debug("managed 0x%08x class=%s (ice %s)", win, c->class, c->ice->name);
+        return;
+    }
     if (floating) {
         c->floating = true;
         wm_place_floating_initial(c, geo->x, geo->y, geo->width, geo->height);
@@ -689,6 +700,8 @@ void client_unmanage(struct client *c, bool destroyed)
     }
     if (c->floating)
         wm_float_detach(c);
+    ice_client_gone(c);
+    floating_forget(c);
     wm.focus_con = NULL;
     list_remove(&c->link);
     if (had_focus) {

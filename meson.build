@@ -54,6 +54,7 @@ wm_src = files(
   'src/atoms.c',
   'src/client.c',
   'src/commands.c',
+  'src/floating.c',
   'src/ipc.c',
   'src/keys.c',
   'src/main.c',

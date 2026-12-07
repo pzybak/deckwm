@@ -1,6 +1,7 @@
 /* Answers IPC requests: JSON dumps of WM state and command execution. */
 #include "query.h"
 #include "commands.h"
+#include "floating.h"
 #include "ipc_proto.h"
 #include "json.h"
 #include "wm.h"
@@ -28,6 +29,10 @@ static void dump_client(struct json_writer *w, const struct client *c)
         "notification", "dock", "desktop",
     };
     jw_key(w, "type"); jw_str(w, types[c->type]);
+    jw_key(w, "ice"); jw_str(w, c->ice ? c->ice->name : NULL);
+    jw_key(w, "scratchpad"); jw_bool(w, c->scratch);
+    char tmp[16];
+    jw_key(w, "node"); jw_str(w, c->node ? grid_coords(c->node, tmp, sizeof tmp) : NULL);
     jw_key(w, "geometry");
     jw_obj_begin(w);
     jw_key(w, "x"); jw_int(w, c->x);
