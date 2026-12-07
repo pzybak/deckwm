@@ -1,5 +1,7 @@
+#include "ipc.h"
 #include "log.h"
 #include "loop.h"
+#include "query.h"
 #include "wm.h"
 
 #include <errno.h>
@@ -77,10 +79,15 @@ int main(int argc, char **argv)
         wm_fini();
         return EXIT_FAILURE;
     }
+    if (ipc_init(wm.loop, getenv("DISPLAY"), query_handle_ipc) < 0) {
+        wm_fini();
+        return EXIT_FAILURE;
+    }
 
     log_info("started on display %s", getenv("DISPLAY"));
     int status = loop_run(wm.loop);
 
+    ipc_fini();
     close(signal_fd);
     wm_fini();
     return status;

@@ -18,6 +18,8 @@ void loop_destroy(struct loop *loop);
 
 int loop_add_fd(struct loop *loop, int fd, short events, loop_fd_cb cb, void *data);
 void loop_remove_fd(struct loop *loop, int fd);
+/* Change the poll events of a registered fd (e.g. add POLLOUT). */
+void loop_set_fd_events(struct loop *loop, int fd, short events);
 
 /* Prepare hooks run right before each poll() call, in registration order. */
 int loop_add_prepare(struct loop *loop, loop_prepare_cb cb, void *data);

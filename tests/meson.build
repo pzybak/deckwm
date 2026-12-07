@@ -1,5 +1,7 @@
 unit_tests = {
   'sanity' : files('unit/test_sanity.c'),
+  'json' : files('unit/test_json.c'),
+  'ipc_proto' : files('unit/test_ipc_proto.c'),
 }
 
 foreach name, src : unit_tests
@@ -18,15 +20,17 @@ if get_option('integration_tests') and xvfb.found()
   integ_runner = find_program('integ/run.sh')
   integ_env = environment()
   integ_env.set('DECKWM_TESTCLIENT', testclient.full_path())
+  integ_env.set('DECKWM_MSG', deckwm_msg.full_path())
   integ_tests = [
     'start_stop',
     'another_wm',
     'manage',
+    'ipc',
   ]
   foreach name : integ_tests
     test('integ_' + name, integ_runner,
       args : [deckwm.full_path(), meson.current_source_dir() / 'integ' / (name + '.sh')],
-      depends : [deckwm, testclient],
+      depends : [deckwm, deckwm_msg, testclient],
       env : integ_env,
       suite : 'integ',
       is_parallel : false,

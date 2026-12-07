@@ -98,6 +98,13 @@ void loop_remove_fd(struct loop *loop, int fd)
         compact(loop);
 }
 
+void loop_set_fd_events(struct loop *loop, int fd, short events)
+{
+    for (size_t i = 0; i < loop->nsrc; i++)
+        if (loop->src[i].fd == fd && !loop->src[i].dead)
+            loop->src[i].events = events;
+}
+
 int loop_add_prepare(struct loop *loop, loop_prepare_cb cb, void *data)
 {
     struct prepare *p = realloc(loop->prep, (loop->nprep + 1) * sizeof *p);

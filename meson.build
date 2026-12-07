@@ -26,15 +26,20 @@ xcb_icccm = dependency('xcb-icccm')
 
 # Code without X calls. Linked into the unit tests as well as deckwm.
 core_inc = include_directories('src')
-core_deps = []
+core_deps = [cc.find_library('m')]
 core_src = files(
+  'src/buf.c',
+  'src/ipc_proto.c',
+  'src/json.c',
   'src/log.c',
   'src/loop.c',
 )
 
 wm_src = files(
   'src/atoms.c',
+  'src/ipc.c',
   'src/main.c',
+  'src/query.c',
   'src/wm.c',
 )
 
@@ -42,6 +47,12 @@ deckwm = executable('deckwm',
   core_src + wm_src,
   include_directories : core_inc,
   dependencies : core_deps + [xcb, xcb_icccm],
+  install : true)
+
+deckwm_msg = executable('deckwm-msg',
+  files('src/buf.c', 'src/ipc_proto.c', 'src/json.c', 'src/msg.c'),
+  include_directories : core_inc,
+  dependencies : core_deps,
   install : true)
 
 subdir('tests')
