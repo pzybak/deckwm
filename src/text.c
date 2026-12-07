@@ -34,6 +34,10 @@ struct font {
     FcCharSet **coverage;       /* per face */
     int ascent, descent;
     char family[64];
+    /* Characters no installed font has: asking fontconfig again for each
+     * redraw would sort every font on the system each time. */
+    uint32_t *missing;
+    size_t nmissing, capmissing;
 };
 
 static FT_Library ft;
@@ -62,6 +66,9 @@ static bool load_face(struct face *fc, const char *path, int index, double px)
         FT_Select_Size(fc->ft, best);
     }
     fc->hb = hb_ft_font_create_referenced(fc->ft);
+    /* The hb font now holds its own reference; drop ours so destroying it
+     * frees the face (and unmaps the font file). */
+    FT_Done_Face(fc->ft);
     hb_ft_font_set_load_flags(fc->hb, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
     fc->path = strdup(path);
     return true;
@@ -93,13 +100,22 @@ static bool is_path(const char *s)
             !strcasecmp(s + n - 4, ".ttc"));
 }
 
+/* Once: after that, FcInit re-checks every font directory for changes
+ * and may rebuild caches. */
+static void fc_init_once(void)
+{
+    static bool done;
+    if (!done)
+        done = FcInit();
+}
+
 struct font *font_open(const char *name, double px)
 {
     if (!ft_refs++ && FT_Init_FreeType(&ft)) {
         ft_refs = 0;
         return NULL;
     }
-    FcInit();
+    fc_init_once();
     struct font *f = calloc(1, sizeof *f);
     if (!f)
         return NULL;
@@ -157,6 +173,7 @@ void font_close(struct font *f)
             FcCharSetDestroy(f->coverage[i]);
     }
     free(f->coverage);
+    free(f->missing);
     free(f->name);
     free(f);
     if (ft_refs > 0 && !--ft_refs)
@@ -165,7 +182,7 @@ void font_close(struct font *f)
 
 void text_add_font_dir(const char *dir)
 {
-    FcInit();
+    fc_init_once();
     if (!FcConfigAppFontAddDir(NULL, (const FcChar8 *)dir))
         log_debug("font: no fonts added from %s", dir);
 }
@@ -218,6 +235,9 @@ static int face_for(struct font *f, uint32_t cp)
             return i;
     if (f->nfaces >= MAX_FACES)
         return 0;
+    for (size_t i = 0; i < f->nmissing; i++)
+        if (f->missing[i] == cp)
+            return 0;
     /* Ask fontconfig for a font that covers this character. */
     FcPattern *pat = FcPatternCreate();
     FcCharSet *cs = FcCharSetCreate();
@@ -256,6 +276,18 @@ static int face_for(struct font *f, uint32_t cp)
         FcFontSetDestroy(set);
     FcCharSetDestroy(cs);
     FcPatternDestroy(pat);
+    if (!found) {
+        if (f->nmissing == f->capmissing) {
+            size_t cap = f->capmissing ? f->capmissing * 2 : 16;
+            uint32_t *m = realloc(f->missing, cap * sizeof *m);
+            if (m) {
+                f->missing = m;
+                f->capmissing = cap;
+            }
+        }
+        if (f->nmissing < f->capmissing)
+            f->missing[f->nmissing++] = cp;
+    }
     return found;
 }
 

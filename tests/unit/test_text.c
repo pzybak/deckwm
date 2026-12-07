@@ -81,6 +81,37 @@ TEST(draws_pixels)
     free(buf);
 }
 
+/* Mappings of a file in this process. */
+static int maps_of(const char *path)
+{
+    FILE *m = fopen("/proc/self/maps", "r");
+    char line[1024];
+    int n = 0;
+    while (m && fgets(line, sizeof line, m))
+        if (strstr(line, path))
+            n++;
+    if (m)
+        fclose(m);
+    return n;
+}
+
+TEST(closing_frees_the_face)
+{
+    /* Every reload reopens the fonts; a closed font must give its face
+     * (and the file mapping) back even while other fonts stay open. */
+    const char *dir = getenv("DECKWM_FONT_DIR");
+    if (!dir)
+        return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/VT323-Regular.ttf", dir);
+    for (int i = 0; i < 50; i++) {
+        struct font *g = font_open(path, 20 + i % 5);
+        CHECK(g != NULL);
+        font_close(g);
+    }
+    CHECK(maps_of("VT323-Regular.ttf") == 0);
+}
+
 int main(void)
 {
     f = font_open("monospace", 20);
@@ -92,6 +123,8 @@ int main(void)
     }
     RUN(visual_size_matches_bundled_fonts);
     RUN(points_to_pixels);
+    if (f)
+        RUN(closing_frees_the_face);
     font_close(f);
     return test_summary();
 }

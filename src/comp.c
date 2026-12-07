@@ -45,6 +45,7 @@ struct cwin {
     GLuint tex;
     int tex_w, tex_h;           /* allocated texture size */
     bool full_dirty;            /* copy path: re-read everything */
+    uint64_t damages;           /* damage reports, for :diag */
     bool has_dirty;
     struct rect dirty;          /* copy path: damaged area, window coords */
     /* Sliding in or out (ICE panels). The window is already at its final
@@ -144,8 +145,32 @@ bool comp_is_own_window(xcb_window_t win)
     return comp.active && win && (win == comp.overlay || win == comp.cm_owner);
 }
 
-void comp_schedule(void)
+/* Who asks for redraws, for :diag: source files of deckwm's own parts,
+ * plus "damage" (windows changing) and "animation". */
+#define MAX_ASKERS 32
+static struct { const char *who; uint64_t n; } askers[MAX_ASKERS];
+
+static void count_ask(const char *who)
 {
+    const char *slash = strrchr(who, '/');
+    if (slash)
+        who = slash + 1;
+    for (int i = 0; i < MAX_ASKERS; i++) {
+        if (!askers[i].who) {
+            askers[i].who = who;
+            askers[i].n = 1;
+            return;
+        }
+        if (askers[i].who == who || !strcmp(askers[i].who, who)) {
+            askers[i].n++;
+            return;
+        }
+    }
+}
+
+void comp_schedule_from(const char *who)
+{
+    count_ask(who);
     comp.need_render = true;
 }
 
@@ -1540,6 +1565,7 @@ static bool animations_step(void)
 
 static void anim_tick(void *data)
 {
+    count_ask("animation");
     comp.need_render = true;
 }
 
@@ -1804,6 +1830,8 @@ void comp_handle_event(const xcb_generic_event_t *ev)
             xcb_damage_subtract(wm.conn, e->damage, XCB_NONE, XCB_NONE);
             damage_rect(w, (struct rect){ e->area.x + w->bw, e->area.y + w->bw,
                                           e->area.width, e->area.height });
+            w->damages++;
+            count_ask("damage");
             comp.need_render = true;
         }
         return;
@@ -2115,6 +2143,44 @@ void comp_dump(struct json_writer *w)
             sliding = sliding || cw->slide.active;
     jw_key(w, "transition"); jw_bool(w, comp.tr.active);
     jw_key(w, "sliding"); jw_bool(w, sliding);
+    /* What asked for redraws since start, and the windows that changed
+     * most. */
+    jw_key(w, "redraws");
+    jw_obj_begin(w);
+    jw_key(w, "by");
+    jw_obj_begin(w);
+    for (int i = 0; i < MAX_ASKERS && askers[i].who; i++) {
+        jw_key(w, askers[i].who);
+        jw_int(w, (int64_t)askers[i].n);
+    }
+    jw_obj_end(w);
+    jw_key(w, "windows");
+    jw_arr_begin(w);
+    if (comp.stack.next) {
+        struct cwin *top[5] = { 0 };
+        list_for_each(cw, &comp.stack, link) {
+            for (int k = 0; k < 5; k++) {
+                if (!top[k] || cw->damages > top[k]->damages) {
+                    memmove(&top[k + 1], &top[k], (size_t)(4 - k) * sizeof *top);
+                    top[k] = cw;
+                    break;
+                }
+            }
+        }
+        for (int k = 0; k < 5 && top[k] && top[k]->damages; k++) {
+            struct client *c = client_find_frame(top[k]->id);
+            if (!c)
+                c = client_find(top[k]->id);
+            jw_obj_begin(w);
+            jw_key(w, "window"); jw_int(w, top[k]->id);
+            jw_key(w, "class"); jw_str(w, c ? c->class : NULL);
+            jw_key(w, "title"); jw_str(w, c ? c->title : NULL);
+            jw_key(w, "damages"); jw_int(w, (int64_t)top[k]->damages);
+            jw_obj_end(w);
+        }
+    }
+    jw_arr_end(w);
+    jw_obj_end(w);
     jw_obj_end(w);
 }
 

@@ -28,8 +28,10 @@ bool comp_active(void);
 /* Feed every X event through here before the WM handles it. */
 void comp_handle_event(const xcb_generic_event_t *ev);
 
-/* Something changed (decorations, focus, layout): redraw soon. */
-void comp_schedule(void);
+/* Something changed (decorations, focus, layout): redraw soon. Who asked
+ * is counted for :diag (redraws.by). */
+void comp_schedule_from(const char *who);
+#define comp_schedule() comp_schedule_from(__FILE__)
 
 /* Our own windows the compositor must never draw (e.g. the overlay). */
 bool comp_is_own_window(xcb_window_t win);
