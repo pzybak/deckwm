@@ -18,4 +18,8 @@ bool lock_now(const char **err);
 bool lock_active(void);
 void lock_dump(struct json_writer *w);
 
+/* Boot panel lines: the logind session and the locker. */
+struct check;
+void lock_checks(struct check *session, struct check *locker, const char *sep);
+
 #endif

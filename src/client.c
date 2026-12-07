@@ -6,6 +6,7 @@
 #include "log.h"
 #include "notifyd.h"
 #include "restart.h"
+#include "startup.h"
 #include "wm.h"
 
 #include <stdlib.h>
@@ -702,6 +703,17 @@ void client_manage(xcb_window_t win, bool at_startup)
         wm_arrange();
         wm_focus(c);
         log_debug("managed 0x%08x class=%s (ice %s)", win, c->class, c->ice->name);
+        return;
+    }
+    if (startup_claim(c)) {
+        /* Into the slot the startup profile kept for it. */
+        free(geo);
+        client_update_net_wm_state(c);
+        wm_client_list_changed();
+        wm_refresh_node(c->node);
+        wm_arrange();
+        if (c->node && c->node == wm.cur && (!wm.focus || wm.focus->node != wm.cur))
+            wm_focus(c);
         return;
     }
     if (floating) {

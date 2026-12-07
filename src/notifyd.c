@@ -1,4 +1,5 @@
 #include "notifyd.h"
+#include "bootui.h"
 #include "comp.h"
 #include "config.h"
 #include "deck.h"
@@ -39,6 +40,7 @@ static struct {
     struct rect input_rect;
     bool input_mapped;
     uint32_t hover;
+    const char *why_not;        /* why we aren't serving, for the boot panel */
 } N = { .fd = -1 };
 
 static void changed(void);
@@ -518,16 +520,20 @@ void notifyd_init(void)
         log_info("notifications: no session bus (%s); not serving notifications",
                  strerror(-rc));
         N.bus = NULL;
+        N.why_not = "no session bus: apps can't send notifications";
         return;
     }
     rc = sd_bus_add_object_vtable(N.bus, &N.slot, PATH, IFACE, vtable, NULL);
     if (rc >= 0)
         rc = sd_bus_request_name(N.bus, IFACE, 0);
     if (rc < 0) {
-        if (rc == -EEXIST)
+        if (rc == -EEXIST) {
             log_info("notifications: another notification daemon is running; leaving it be");
-        else
+            N.why_not = "another notification daemon is running";
+        } else {
             log_warn("notifications: cannot serve on the session bus (%s)", strerror(-rc));
+            N.why_not = "cannot serve on the session bus (see the log)";
+        }
         sd_bus_slot_unref(N.slot);
         sd_bus_flush_close_unref(N.bus);
         N.bus = NULL;
@@ -573,6 +579,16 @@ void notifyd_fini(void)
     deco_free(&N.ops);
     memset(&N, 0, sizeof N);
     N.fd = -1;
+}
+
+void notifyd_check(struct check *out)
+{
+    memset(out, 0, sizeof *out);
+    snprintf(out->label, sizeof out->label, "notify");
+    out->state = N.owned ? CHECK_OK : CHECK_WARN;
+    snprintf(out->text, sizeof out->text, "%s",
+             N.owned ? "serving org.freedesktop.Notifications"
+                     : N.why_not ? N.why_not : "not serving notifications");
 }
 
 void notifyd_dump(struct json_writer *w)

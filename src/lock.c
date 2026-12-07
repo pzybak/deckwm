@@ -1,4 +1,5 @@
 #include "lock.h"
+#include "bootui.h"
 #include "config.h"
 #include "deck.h"
 #include "desktop.h"
@@ -499,6 +500,61 @@ void lock_fini(void)
         close(L.sleep_fd);
     memset(&L, 0, sizeof L);
     L.sleep_fd = -1;
+}
+
+void lock_checks(struct check *ses, struct check *lk, const char *sep)
+{
+    memset(ses, 0, sizeof *ses);
+    memset(lk, 0, sizeof *lk);
+    snprintf(ses->label, sizeof ses->label, "session");
+    snprintf(lk->label, sizeof lk->label, "lock");
+    if (L.sys.bus) {
+        /* The session's id from its object path (".../session/_32" is "2"). */
+        char id[64] = "?";
+        const char *b = strrchr(L.session, '/');
+        if (b && b[1]) {
+            size_t n = 0;
+            for (const char *s = b + 1; *s && n + 1 < sizeof id; s++) {
+                unsigned v;
+                if (*s == '_' && sscanf(s + 1, "%2x", &v) == 1 && s[1] && s[2]) {
+                    id[n++] = (char)v;
+                    s += 2;
+                } else {
+                    id[n++] = *s;
+                }
+            }
+            id[n] = '\0';
+        }
+        ses->state = L.sleep_fd >= 0 ? CHECK_OK : CHECK_WARN;
+        snprintf(ses->text, sizeof ses->text, "logind session %s%s%s", id, sep,
+                 L.sleep_fd >= 0 ? "locks before sleep" : "no sleep lock: may not lock on sleep");
+    } else {
+        ses->state = CHECK_WARN;
+        snprintf(ses->text, sizeof ses->text, "no logind: won't lock before sleep");
+    }
+    char path[4096];
+    int idle = wm.config ? wm.config->lock_idle_min : 0;
+    if (!desktop_in_path("xsecurelock")) {
+        lk->state = CHECK_FAIL;
+        snprintf(lk->text, sizeof lk->text, "xsecurelock not installed: can't lock the screen");
+    } else if (!helper_path("auth_deckwm", path, sizeof path) ||
+               !helper_path("saver_deckwm", path, sizeof path)) {
+        lk->state = CHECK_FAIL;
+        snprintf(lk->text, sizeof lk->text, "auth_deckwm/saver_deckwm missing in %s",
+                 DECKWM_LIBEXEC_DIR);
+    } else {
+#ifdef HAVE_XCB_SCREENSAVER
+        lk->state = CHECK_OK;
+        if (idle)
+            snprintf(lk->text, sizeof lk->text, "xsecurelock%sidle lock %d min", sep, idle);
+        else
+            snprintf(lk->text, sizeof lk->text, "xsecurelock%sidle lock off", sep);
+#else
+        lk->state = idle ? CHECK_WARN : CHECK_OK;
+        snprintf(lk->text, sizeof lk->text, "xsecurelock%s%s", sep,
+                 idle ? "no idle lock (built without xcb-screensaver)" : "idle lock off");
+#endif
+    }
 }
 
 void lock_dump(struct json_writer *w)

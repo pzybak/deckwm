@@ -1,5 +1,6 @@
 #include "comp.h"
 #include "atoms.h"
+#include "boot.h"
 #include "config.h"
 #include "deck.h"
 #include "deco.h"
@@ -8,6 +9,7 @@
 #include "laptop.h"
 #include "notifyd.h"
 #include "json.h"
+#include "startup.h"
 #include "text.h"
 #include "tray.h"
 #include "log.h"
@@ -779,7 +781,7 @@ static xcb_window_t bypass_candidate(void)
     /* The console is drawn by us, so it needs compositing even over
      * a fullscreen game or video. */
     if (deck_is_open() || gridmap_is_open() || laptop_osd_visible() ||
-        notifyd_wants_compositing())
+        notifyd_wants_compositing() || boot_visible())
         return XCB_NONE;
     list_for_each_reverse(w, &comp.stack, link) {
         if (!w->mapped || w->input_only)
@@ -1222,6 +1224,11 @@ static void draw_overlay(void)
     const struct deco *nd = notifyd_ops(&nf);
     if (nd && nf)
         draw_ops(nd, nf);
+    /* The boot check panel or :diag. */
+    struct font *bf = NULL;
+    const struct deco *bd = boot_ops(&bf);
+    if (bd && bf)
+        draw_ops(bd, bf);
     struct font *f = NULL;
     struct rect r, clip;
     const struct deco *d = deck_ops(&f, &r, &clip);
@@ -1264,6 +1271,11 @@ static void draw_scene(void)
     draw_bars();
     struct cwin *w;
     if (!comp.tr.active) {
+        /* Profile slots still waiting for their windows. */
+        struct font *sf = NULL;
+        const struct deco *sd = startup_ops(&sf);
+        if (sd && sf)
+            draw_ops(sd, sf);
         list_for_each(w, &comp.stack, link)
             draw_cwin(w);
         draw_overlay();
@@ -1971,6 +1983,20 @@ void comp_dump(struct json_writer *w)
     jw_key(w, "transition"); jw_bool(w, comp.tr.active);
     jw_key(w, "sliding"); jw_bool(w, sliding);
     jw_obj_end(w);
+}
+
+bool comp_info(struct comp_info *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!comp.active)
+        return false;
+    *out = (struct comp_info){
+        .renderer = comp.renderer, .pixmap = comp.use_pixmap,
+        .effects_unavailable = comp.fbo_failed, .last_ms = comp.last_ms,
+        .avg_ms = comp.frames ? comp.total_ms / (double)comp.frames : 0,
+        .max_ms = comp.max_ms, .frames = comp.frames, .gpu_timing = comp.sync_timing,
+    };
+    return true;
 }
 
 bool comp_screenshot(const char *path)

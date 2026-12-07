@@ -32,6 +32,9 @@ void laptop_volume_changed(const struct volume_state *s);
 /* For the compositor: the readout, or NULL. */
 const struct deco *laptop_osd_ops(struct font **font);
 bool laptop_osd_visible(void);
+/* Show a short message in the readout (e.g. `:snapshot` saved). */
+void laptop_osd_message(const char *tag, const char *line1, const char *line2,
+                        const char *badge);
 
 void laptop_dump(struct json_writer *w);
 

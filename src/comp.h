@@ -14,6 +14,7 @@
 #define DECKWM_COMP_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <xcb/xcb.h>
 
 struct json_writer;
@@ -64,6 +65,16 @@ void comp_overlay_opened(void);
 
 /* For :diag and IPC. */
 void comp_dump(struct json_writer *w);
+struct comp_info {
+    const char *renderer;       /* GL_RENDERER */
+    bool pixmap;                /* zero-copy textures, else shm copies */
+    bool effects_unavailable;   /* no framebuffer objects */
+    double last_ms, avg_ms, max_ms;
+    uint64_t frames;
+    bool gpu_timing;            /* DECKWM_FRAME_TIMING: times include GPU work */
+};
+/* False when not compositing. */
+bool comp_info(struct comp_info *out);
 /* Render a frame and save it as a binary PPM (for tests and bug
  * reports). False if not compositing. */
 bool comp_screenshot(const char *path);

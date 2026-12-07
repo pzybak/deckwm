@@ -41,4 +41,8 @@ void notifyd_raise(void);
 
 void notifyd_dump(struct json_writer *w);
 
+/* Boot panel line: are we serving notifications? */
+struct check;
+void notifyd_check(struct check *out);
+
 #endif

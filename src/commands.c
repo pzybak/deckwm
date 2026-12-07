@@ -1,4 +1,5 @@
 #include "commands.h"
+#include "boot.h"
 #include "buf.h"
 #include "comp.h"
 #include "deck.h"
@@ -10,6 +11,7 @@
 #include "notifyd.h"
 #include "restart.h"
 #include "spawn.h"
+#include "startup.h"
 #include "wm.h"
 
 #include <stdarg.h>
@@ -682,6 +684,33 @@ static bool c_lock(struct cmd_ctx *ctx, const struct words *w)
     return lock_now(&err) || cmd_fail(ctx, "%s", err);
 }
 
+static bool c_diag(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (ctx->dry_run)
+        return true;
+    const char *err = NULL;
+    return boot_diag(&err) || cmd_fail(ctx, "%s", err);
+}
+
+static bool c_snapshot(struct cmd_ctx *ctx, const struct words *w)
+{
+    if (ctx->dry_run)
+        return true;
+    char *msg = NULL, *err = NULL;
+    if (!startup_snapshot(&msg, &err)) {
+        cmd_fail(ctx, "snapshot: %s", err ? err : "failed");
+        free(err);
+        return false;
+    }
+    /* "summary\ndetail": the readout shows both lines. */
+    char *nl = msg ? strchr(msg, '\n') : NULL;
+    if (nl)
+        *nl = '\0';
+    laptop_osd_message("SNAP", msg ? msg : "saved", nl ? nl + 1 : NULL, NULL);
+    free(msg);
+    return true;
+}
+
 static bool c_notifications(struct cmd_ctx *ctx, const struct words *w)
 {
     if (ctx->dry_run)
@@ -729,6 +758,8 @@ const struct cmd_def cmd_table[] = {
     { "notify", 1, 2, c_notify, "notify dismiss|dismiss-all|dnd [on|off|toggle]" },
     { "notifications", 0, 0, c_notifications, "notifications" },
     { "lock", 0, 0, c_lock, "lock" },
+    { "snapshot", 0, 0, c_snapshot, "snapshot" },
+    { "diag", 0, 0, c_diag, "diag" },
     { "floating", 0, 1, c_floating, "floating [toggle|enable|disable]" },
     { "scratchpad", 1, 1, c_scratchpad, "scratchpad show" },
     { "ice", 1, 1, c_ice, "ice NAME" },

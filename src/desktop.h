@@ -22,6 +22,7 @@ struct app {
     int argc;
     char *bin;              /* basename of argv[0] */
     char *tryexec;          /* TryExec, or NULL */
+    char *wmclass;          /* StartupWMClass, or NULL */
     bool terminal;
 };
 

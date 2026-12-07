@@ -17,8 +17,10 @@ script=tools/theme-shots.sh
 [ "${1:-}" = osd ] && script=tools/osd-shots.sh
 [ "${1:-}" = notify ] && script=tools/notify-shots.sh
 [ "${1:-}" = lock ] && script=tools/lock-shots.sh
+[ "${1:-}" = boot ] && script=tools/boot-shots.sh
 SHOTS_OUT=/tmp/shots DECKWM_TESTCLIENT=build/tests/deckwm-testclient \
     DECKWM_MSG=build/deckwm-msg DECKWM_NOTIFY=build/tests/deckwm-notify-test \
+    DECKWM_FAKE_LOGIND=build/tests/fake-logind \
     sh tests/integ/run.sh build/deckwm "$script"
 mkdir -p docs/screenshots
 for f in /tmp/shots/*.ppm; do
@@ -31,6 +33,7 @@ for f in /tmp/shots/*.ppm; do
         notify-*-dnd) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 1120 0 800 60 ;;
         notify-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 1300 0 620 560 ;;
         osd-*) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 560 880 800 200 ;;
+        boot-*-snapshot) /tmp/ppm2png "$f" "docs/screenshots/$b-crop.png" 460 880 1000 200 ;;
     esac
 done
 [ -f /tmp/shots/frame-times.txt ] && cp /tmp/shots/frame-times.txt docs/screenshots/

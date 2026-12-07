@@ -37,6 +37,13 @@ static void write_rect(struct json_writer *w, struct rect r)
     jw_arr_end(w);
 }
 
+/* Profile slots still waiting for a window aren't kept: after the
+ * restart nothing would fill them. */
+static bool kept(const struct con *c)
+{
+    return c->type != CON_WINDOW || c->client || c->restore_win;
+}
+
 static void write_con(struct json_writer *w, const struct con *c)
 {
     jw_obj_begin(w);
@@ -57,18 +64,22 @@ static void write_con(struct json_writer *w, const struct con *c)
         jw_arr_begin(w);
         const struct con *ch;
         list_for_each(ch, &c->children, link)
-            write_con(w, ch);
+            if (kept(ch))
+                write_con(w, ch);
         jw_arr_end(w);
         /* Focus order as indexes into children, most recent first. */
         jw_key(w, "focus");
         jw_arr_begin(w);
         const struct con *f;
         list_for_each(f, &c->focus, focus_link) {
+            if (!kept(f))
+                continue;
             int idx = 0;
             list_for_each(ch, &c->children, link) {
                 if (ch == f)
                     break;
-                idx++;
+                if (kept(ch))
+                    idx++;
             }
             jw_int(w, idx);
         }

@@ -18,6 +18,7 @@ void app_free(struct app *a)
     free(a->exec);
     free(a->bin);
     free(a->tryexec);
+    free(a->wmclass);
     for (int i = 0; i < a->argc; i++)
         free(a->argv[i]);
     free(a->argv);
@@ -250,6 +251,8 @@ bool desktop_parse(const char *text, const char *id, const char *locale,
                     free(out->exec), out->exec = val, val = NULL;
                 } else if (KEY("TryExec")) {
                     free(out->tryexec), out->tryexec = val, val = NULL;
+                } else if (KEY("StartupWMClass")) {
+                    free(out->wmclass), out->wmclass = val, val = NULL;
                 } else if (KEY("Terminal")) {
                     out->terminal = !strcmp(val, "true");
                 } else if (KEY("NoDisplay") || KEY("Hidden")) {

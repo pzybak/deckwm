@@ -25,6 +25,12 @@ unset DBUS_SESSION_BUS_ADDRESS
 # WSLg's Wayland socket isn't ours (xsecurelock refuses to lock with it).
 unset WAYLAND_DISPLAY
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMPDIR/no-system-bus"
+# No real profile or state. This boot counts as seen, so the boot panel
+# only shows when a test asks for it (or something fails).
+export XDG_CONFIG_HOME="$TMPDIR/xdg-config"
+export XDG_STATE_HOME="$TMPDIR/xdg-state"
+mkdir -p "$XDG_STATE_HOME/deckwm"
+cat /proc/sys/kernel/random/boot_id >"$XDG_STATE_HOME/deckwm/last-boot" 2>/dev/null || true
 
 # Pick a free display number. High numbers avoid any real session (WSLg
 # and desktops use :0).
