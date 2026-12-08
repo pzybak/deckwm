@@ -12,3 +12,6 @@ compile_commands.json
 /packaging/arch/deckwm/
 /packaging/arch/*.log
 *.pkg.tar.*
+
+# Screenshots live on the screenshots branch.
+/docs/screenshots/

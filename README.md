@@ -6,7 +6,7 @@ real information: frames carry each window's process, CPU and memory; the
 bar shows battery, Wi-Fi, volume and the clock; readouts show what the
 system reports after you press a key.
 
-![phosphor-green](docs/screenshots/phosphor-green.png)
+![phosphor-green](https://raw.githubusercontent.com/pzybak/deckwm/screenshots/phosphor-green.png)
 
 - **A grid of nodes.** Windows live on nodes laid out on a grid that grows
   as you move into empty space. Arrows jack in to the next node; number
@@ -85,7 +85,7 @@ ones included.
 The sanitizer build and every test suite: `sh tools/check.sh`.
 Integration tests run deckwm inside a private Xvfb; set
 `DECKWM_TEST_XEPHYR=1` to watch them in a window. `tools/make-shots.sh`
-regenerates the screenshots in `docs/screenshots`, and
+regenerates the screenshots in `docs/screenshots` (ignored here; they live on the `screenshots` branch), and
 `tools/t490-check.sh` checks a real laptop session (GPU path, frame
 times, locking, keys) and writes a report.
 
