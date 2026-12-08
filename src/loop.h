@@ -28,6 +28,13 @@ struct loop_timer *loop_timer_create(struct loop *loop, loop_timer_cb cb, void *
 /* Fire after `ms`, then every `interval_ms` (0 = one-shot). ms == 0 disarms. */
 void loop_timer_arm(struct loop_timer *t, uint64_t ms, uint64_t interval_ms);
 bool loop_timer_armed(const struct loop_timer *t);
+/* A timer on the wall clock (CLOCK_REALTIME), for things shown as the
+ * time of day. */
+struct loop_timer *loop_timer_create_wall(struct loop *loop, loop_timer_cb cb, void *data);
+/* Fire once when the wall clock reaches `sec` (seconds since the epoch),
+ * or right away if the clock is set (NTP step, date -s), so whatever shows
+ * the time can catch up. Wall timers only. */
+void loop_timer_arm_wall(struct loop_timer *t, int64_t sec);
 void loop_timer_destroy(struct loop_timer *t);
 
 /* Run until loop_quit(). Returns the status passed to loop_quit(). */

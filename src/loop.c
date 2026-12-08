@@ -119,8 +119,14 @@ static void timer_ready(void *data, int fd, short revents)
 {
     struct loop_timer *t = data;
     uint64_t expirations;
-    if (read(fd, &expirations, sizeof expirations) != (ssize_t)sizeof expirations)
+    if (read(fd, &expirations, sizeof expirations) != (ssize_t)sizeof expirations) {
+        /* A wall timer whose clock was set: tell the owner, who re-arms. */
+        if (errno == ECANCELED) {
+            t->armed = false;
+            t->cb(t->data);
+        }
         return;
+    }
     struct itimerspec cur;
     if (timerfd_gettime(fd, &cur) == 0 &&
         cur.it_value.tv_sec == 0 && cur.it_value.tv_nsec == 0)
@@ -128,12 +134,13 @@ static void timer_ready(void *data, int fd, short revents)
     t->cb(t->data);
 }
 
-struct loop_timer *loop_timer_create(struct loop *loop, loop_timer_cb cb, void *data)
+static struct loop_timer *timer_create_on(struct loop *loop, clockid_t clock, loop_timer_cb cb,
+                                          void *data)
 {
     struct loop_timer *t = calloc(1, sizeof *t);
     if (!t)
         return NULL;
-    t->fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+    t->fd = timerfd_create(clock, TFD_CLOEXEC | TFD_NONBLOCK);
     if (t->fd < 0) {
         free(t);
         return NULL;
@@ -147,6 +154,25 @@ struct loop_timer *loop_timer_create(struct loop *loop, loop_timer_cb cb, void *
         return NULL;
     }
     return t;
+}
+
+struct loop_timer *loop_timer_create(struct loop *loop, loop_timer_cb cb, void *data)
+{
+    return timer_create_on(loop, CLOCK_MONOTONIC, cb, data);
+}
+
+struct loop_timer *loop_timer_create_wall(struct loop *loop, loop_timer_cb cb, void *data)
+{
+    return timer_create_on(loop, CLOCK_REALTIME, cb, data);
+}
+
+void loop_timer_arm_wall(struct loop_timer *t, int64_t sec)
+{
+    struct itimerspec its = { .it_value = { .tv_sec = (time_t)sec } };
+    t->armed = timerfd_settime(t->fd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &its,
+                               NULL) == 0;
+    if (!t->armed)
+        log_warn("wall-clock timer: %s", strerror(errno));
 }
 
 static struct timespec ms_to_ts(uint64_t ms)

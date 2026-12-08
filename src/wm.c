@@ -417,6 +417,10 @@ static int scaled(int px, double scale)
     return px > 0 && v < 1 ? 1 : v;
 }
 
+/* Set when the bars' fonts change: the next bar update repaints them
+ * whole instead of only what differs. */
+static bool bars_stale;
+
 void wm_apply_theme_to_outputs(void)
 {
     const struct theme *t = wm.theme;
@@ -446,6 +450,8 @@ void wm_apply_theme_to_outputs(void)
         log_info("output %s: %.0f dpi, scale %.2f, font %s at %.1f px, header %d px",
                  o->name, o->dpi, s, f ? font_family(f) : "?", px, o->deco.header);
     }
+    /* New fonts: the bars' last drawing can't be compared with the next. */
+    bars_stale = true;
     if (wm.focus_out)
         wm_set_focus_output(wm.focus_out);
 }
@@ -585,8 +591,23 @@ void wm_bars_changed(void)
                     of.f[of.n++] = f.f[i];
         }
         int tx, ty;
-        bar_build(&o->bar, wm.theme, &m, (enum bar_side)o->bar_side, o->bar_rect, &of, &in,
+        /* Build into a spare list and compare with what's on screen, so
+         * only the fields that changed are repainted (most ticks change
+         * just the clock, many change nothing). */
+        static struct deco next;
+        bar_build(&next, wm.theme, &m, (enum bar_side)o->bar_side, o->bar_rect, &of, &in,
                   bar_measure, o->font, &tx, &ty);
+        struct rect area;
+        bool same_place = next.n && !bars_stale && o->bar_rect.x == o->bar_shown.x &&
+                          o->bar_rect.y == o->bar_shown.y && o->bar_rect.w == o->bar_shown.w &&
+                          o->bar_rect.h == o->bar_shown.h;
+        /* A bar that moved or appeared is repainted whole below. */
+        if (same_place && bar_changed_area(&o->bar, &next, &m, (enum bar_side)o->bar_side,
+                                           o->bar_rect, bar_measure, o->font, &area))
+            comp_damage(area.x, area.y, area.w, area.h);
+        struct deco shown = o->bar;
+        o->bar = next;
+        next = shown;
         if (o == to && tx >= 0) {
             tray_place(tx, ty, icon, m.pad,
                        o->bar_side == BAR_LEFT || o->bar_side == BAR_RIGHT);
@@ -595,9 +616,11 @@ void wm_bars_changed(void)
     }
     if (!tray_placed)
         tray_hide();
-    /* The clock and the readings only change the bars; a bar that moved
-     * or changed size needs everything redrawn. */
-    bool moved = false;
+    /* The clock and the readings only change the bars (damaged above); a
+     * bar that moved or changed size, or new fonts, need everything
+     * redrawn. */
+    bool moved = bars_stale;
+    bars_stale = false;
     list_for_each(o, &wm.outputs, link) {
         struct rect r = o->bar.n ? o->bar_rect : (struct rect){ 0 };
         if (r.x != o->bar_shown.x || r.y != o->bar_shown.y || r.w != o->bar_shown.w ||
@@ -605,17 +628,27 @@ void wm_bars_changed(void)
             moved = true;
         o->bar_shown = r;
     }
-    if (moved) {
+    if (moved)
         comp_schedule();
+}
+
+/* The clock wakes when what it shows changes: at the next second, or
+ * with `bar seconds no` at the next minute. It runs on the wall clock, so
+ * it stays on the boundary after suspend and fires at once when the time
+ * is set. */
+static void clock_arm(void)
+{
+    if (!wm.clock_timer)
         return;
-    }
-    list_for_each(o, &wm.outputs, link)
-        if (o->bar_shown.w)
-            comp_damage(o->bar_shown.x, o->bar_shown.y, o->bar_shown.w, o->bar_shown.h);
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    int64_t step = wm.config && !wm.config->bar.seconds ? 60 : 1;
+    loop_timer_arm_wall(wm.clock_timer, ((int64_t)now.tv_sec / step + 1) * step);
 }
 
 static void clock_tick(void *data)
 {
+    clock_arm();
     wm_bars_changed();
 }
 
@@ -705,6 +738,14 @@ static void sample_status(void *data)
         wf->ssid[0] = '\0';
     }
     comp_battery_changed(&wm.status.bat);
+    /* Readings often round to what's already shown: then the bar has
+     * nothing new to build. */
+    static char shown[2048];
+    char text[sizeof shown];
+    bar_status_text(&wm.status, text, sizeof text);
+    if (!strcmp(text, shown))
+        return;
+    snprintf(shown, sizeof shown, "%s", text);
     wm_bars_changed();
 }
 
@@ -718,12 +759,51 @@ static void volume_changed(void *data, const struct volume_state *s)
     wm_bars_changed();
 }
 
+/* The sampled readings (CPU, memory, I/O) a window's header and footer
+ * show with the theme's fields, and the CPU and memory the console
+ * lists, each as one string. */
+struct readings {
+    char header[256], footer[128], listed[96];
+};
+
+static void add_reading(char *out, size_t len, enum field f, const struct deco_input *in)
+{
+    char v[64];
+    bool alert = deco_field_text(wm.theme, f, in, v, sizeof v);
+    size_t at = strlen(out);
+    if (at < len)
+        snprintf(out + at, len - at, "%s\x1f%d\x1e", v, alert);
+}
+
+static void frame_readings(const struct client *c, struct readings *r)
+{
+    struct deco_input in = { .pid = c->pid, .stats = &c->stats };
+    const struct field_list *lists[] = { &wm.theme->header_left, &wm.theme->header_right,
+                                         &wm.theme->footer_right };
+    r->header[0] = r->footer[0] = r->listed[0] = '\0';
+    for (int l = 0; l < 3; l++) {
+        for (int i = 0; i < lists[l]->n; i++) {
+            enum field f = lists[l]->f[i];
+            if (f != F_CPU && f != F_MEM && f != F_IO)
+                continue;
+            if (l < 2)
+                add_reading(r->header, sizeof r->header, f, &in);
+            else
+                add_reading(r->footer, sizeof r->footer, f, &in);
+        }
+    }
+    add_reading(r->listed, sizeof r->listed, F_CPU, &in);
+    add_reading(r->listed, sizeof r->listed, F_MEM, &in);
+}
+
 /* Every 2 s, sample CPU, memory and disk for windows on screen. */
 static void sample_stats(void *data)
 {
     uint64_t now = loop_now_ms();
     bool any = false;
     struct client *c;
+    if (!wm.theme)
+        return;
     list_for_each(c, &wm.clients, link)
         any = any || (c->visible && c->pid > 0);
     if (!any)
@@ -732,21 +812,28 @@ static void sample_stats(void *data)
     static struct proc_table table;
     if (!procstat_scan("/proc", &table))
         return;
+    bool listed_changed = false;
     list_for_each(c, &wm.clients, link) {
         if (!c->visible || c->pid <= 0)
             continue;
+        /* What the frame shows now is what it showed before this sample;
+         * compare the text after it and repaint only strips that differ. */
+        struct readings before, after;
+        frame_readings(c, &before);
         c->stats.pid = c->pid;
         procstat_sample_tree(&table, &c->stats, now);
-        /* Rates are shown per interval, so the header and footer text can
-         * change even when the totals don't: repaint just those strips. */
+        frame_readings(c, &after);
         const struct deco_metrics *dm = wm_deco_for(c);
         struct rect f = c->frame_rect;
-        comp_damage(f.x, f.y, f.w, dm->header + dm->border);
-        if (dm->footer)
+        if (strcmp(before.header, after.header))
+            comp_damage(f.x, f.y, f.w, dm->header + dm->border);
+        if (dm->footer && strcmp(before.footer, after.footer))
             comp_damage(f.x, f.y + f.h - dm->footer - dm->border, f.w, dm->footer + dm->border);
+        listed_changed = listed_changed || strcmp(before.listed, after.listed);
     }
-    /* The console and the map list these numbers too. */
-    if (deck_is_open() || gridmap_is_open())
+    /* The console lists CPU and memory too, and the map is refreshed
+     * along with it. */
+    if (listed_changed && (deck_is_open() || gridmap_is_open()))
         comp_schedule();
 }
 
@@ -1316,6 +1403,8 @@ struct config *wm_load_config(const char *path)
 static void apply_config(void)
 {
     wm.focus_follows_mouse = wm.config->focus_follows_mouse;
+    /* `bar seconds` may have changed. */
+    clock_arm();
 }
 
 static void run_execs(char **cmds, size_t n)
@@ -1575,9 +1664,8 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
         loop_timer_arm(wm.status_timer, 2000, 2000);
     if (!volume_init(wm.loop, getenv("DECKWM_PULSE_SERVER"), volume_changed, NULL))
         log_warn("volume: cannot start the sound server connection");
-    wm.clock_timer = loop_timer_create(wm.loop, clock_tick, NULL);
-    if (wm.clock_timer)
-        loop_timer_arm(wm.clock_timer, 1000 - (uint64_t)(loop_now_ms() % 1000), 1000);
+    /* Armed by apply_config(), which knows whether seconds are shown. */
+    wm.clock_timer = loop_timer_create_wall(wm.loop, clock_tick, NULL);
     /* The first output starts in the middle of the grid so every
      * direction is open; others get the nearest free nodes. */
     grid_init(&wm.grid, wm.config->grid_cols, wm.config->grid_rows);
