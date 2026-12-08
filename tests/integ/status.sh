@@ -37,6 +37,10 @@ expect_eq "$(s battery.state)" discharging "battery state"
 expect_eq "$(s battery.minutes_left)" 240 "time remaining"
 expect_eq "$(s backlight)" 50 "backlight"
 expect_eq "$(s vpn)" wg0 "vpn"
+# The bar's 2 s sample leaves out what the default bar doesn't show (the
+# backlight, the VPN); get_status reads everything when asked.
+put /sys/class/backlight/intel_backlight/brightness 4800
+expect_eq "$(s backlight)" 25 "backlight read on request"
 
 # Plugging in the charger shows within one sampling interval.
 put /sys/class/power_supply/BAT0/status Charging

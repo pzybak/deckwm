@@ -290,6 +290,19 @@ TEST(config_directives)
     config_free(c);
 }
 
+/* The status parts the sampler reads follow the fields. */
+TEST(status_parts)
+{
+    struct bar_fields f = { { BF_GRID, BF_NOTIFY, BF_WIFI, BF_BATTERY, BF_VOLUME, BF_CLOCK,
+                              BF_TRAY }, 7 };
+    CHECK_EQ_INT((int)bar_status_parts(&f), (int)(STATUS_WIFI | STATUS_BATTERY));
+    f = (struct bar_fields){ { BF_CPU, BF_MEM, BF_DISK, BF_TEMP, BF_VPN, BF_BRIGHTNESS }, 6 };
+    CHECK_EQ_INT((int)bar_status_parts(&f), (int)(STATUS_CPU | STATUS_MEM | STATUS_DISK |
+                                                  STATUS_TEMP | STATUS_VPN |
+                                                  STATUS_BACKLIGHT));
+    f.n = 0;
+    CHECK_EQ_INT((int)bar_status_parts(&f), 0);
+}
 int main(void)
 {
     t = theme_fallback();
@@ -299,6 +312,7 @@ int main(void)
     RUN(changed_area);
     RUN(status_text);
     RUN(config_directives);
+    RUN(status_parts);
     theme_free(t);
     return test_summary();
 }

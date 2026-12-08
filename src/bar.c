@@ -568,6 +568,29 @@ bool bar_changed_area(const struct deco *old, const struct deco *cur, const stru
     *out = vert ? (struct rect){ r.x, lo, r.w, hi - lo } : (struct rect){ lo, r.y, hi - lo, r.h };
     return true;
 }
+unsigned bar_status_parts(const struct bar_fields *f)
+{
+    unsigned parts = 0;
+    for (int i = 0; i < f->n; i++) {
+        switch (f->f[i]) {
+        case BF_CPU:        parts |= STATUS_CPU; break;
+        case BF_MEM:        parts |= STATUS_MEM; break;
+        case BF_DISK:       parts |= STATUS_DISK; break;
+        case BF_TEMP:       parts |= STATUS_TEMP; break;
+        case BF_WIFI:       parts |= STATUS_WIFI; break;
+        case BF_VPN:        parts |= STATUS_VPN; break;
+        case BF_BATTERY:    parts |= STATUS_BATTERY; break;
+        case BF_BRIGHTNESS: parts |= STATUS_BACKLIGHT; break;
+        /* The rest come from elsewhere (grid, libpulse, notifications,
+         * the clock, the tray). */
+        case BF_GRID: case BF_VOLUME: case BF_NOTIFY: case BF_CLOCK: case BF_TRAY:
+        case BF_COUNT:
+            break;
+        }
+    }
+    return parts;
+}
+
 void bar_status_text(const struct status *st, char *out, size_t len)
 {
     struct bar_input in = { .st = st };

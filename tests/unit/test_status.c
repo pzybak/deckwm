@@ -310,6 +310,75 @@ TEST(temperature_zone_choice)
     put("/sys/class/thermal/thermal_zone3/temp", "200000\n");
     CHECK(status_read_temp(root) == 90.0);
 }
+/* Only the wanted parts are read; the battery always is. A part wanted
+ * later is looked for at once, and a full sample reads everything. */
+TEST(sample_only_wanted)
+{
+    wipe();
+    put("/proc/stat", "cpu 1 1 1 1\n");
+    put("/proc/meminfo", "MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n");
+    put("/sys/class/power_supply/BAT0/type", "Battery\n");
+    put("/sys/class/power_supply/BAT0/status", "Discharging\n");
+    put("/sys/class/power_supply/BAT0/capacity", "80\n");
+    put("/sys/class/backlight/intel_backlight/brightness", "4800\n");
+    put("/sys/class/backlight/intel_backlight/max_brightness", "19200\n");
+    put("/sys/class/thermal/thermal_zone0/type", "x86_pkg_temp\n");
+    put("/sys/class/thermal/thermal_zone0/temp", "50000\n");
+    put("/sys/class/net/wlp61s0/operstate", "up\n");
+    put("/sys/class/net/wlp61s0/wireless/x", "");
+    put("/sys/class/net/wg0/operstate", "unknown\n");
+    struct status_sampler s;
+    struct status st = { .backlight_percent = -7, .temp_c = -7 };
+    status_sampler_init(&s, root, "/");
+    CHECK_EQ_INT((int)s.wanted, (int)STATUS_ALL);
+    status_sample_set_wanted(&s, STATUS_CPU);
+    CHECK_EQ_INT((int)s.wanted, (int)(STATUS_CPU | STATUS_BATTERY));
+    uint64_t t = 1000;
+    status_sample(&s, &st, t);
+    /* Read: the battery (always) and CPU. Left alone: the rest. */
+    CHECK(st.bat.present);
+    CHECK_EQ_INT(st.bat.percent, 80);
+    CHECK(s.have_cpu);
+    CHECK_EQ_INT(st.backlight_percent, -7);
+    CHECK(st.temp_c == -7);
+    CHECK(st.mem_total_kb == 0);
+    CHECK(st.disk_total_kb == 0);
+    CHECK(!st.wifi.present);
+    CHECK_EQ_STR(st.vpn, "");
+
+    /* Files change; unwanted parts still aren't read. */
+    put("/sys/class/power_supply/BAT0/capacity", "79\n");
+    put("/sys/class/backlight/intel_backlight/brightness", "9600\n");
+    status_sample(&s, &st, t += 2000);
+    CHECK_EQ_INT(st.bat.percent, 79);
+    CHECK_EQ_INT(st.backlight_percent, -7);
+    CHECK(st.temp_c == -7);
+
+    /* Wanted later (a reload added them to the bar): found and read at
+     * the next sample, without waiting for the rediscovery. */
+    status_sample_set_wanted(&s, STATUS_CPU | STATUS_BACKLIGHT | STATUS_TEMP);
+    status_sample(&s, &st, t += 2000);
+    CHECK_EQ_INT(st.backlight_percent, 50);
+    CHECK(st.temp_c == 50.0);
+    CHECK(!st.wifi.present);
+
+    /* A full sample (get_status) reads everything once, and leaves the
+     * wanted parts as they were. */
+    status_sample_all(&s, &st, t += 2000);
+    CHECK(st.mem_total_kb == 16000000);
+    CHECK(st.disk_total_kb > 0);
+    CHECK(st.wifi.present);
+    CHECK_EQ_STR(st.wifi.iface, "wlp61s0");
+    CHECK_EQ_STR(st.vpn, "wg0");
+    CHECK_EQ_INT((int)s.wanted, (int)(STATUS_CPU | STATUS_BACKLIGHT | STATUS_TEMP |
+                                      STATUS_BATTERY));
+    put("/proc/meminfo", "MemTotal: 8000000 kB\nMemAvailable: 4000000 kB\n");
+    rm("/sys/class/net/wg0");
+    status_sample(&s, &st, t += 2000);
+    CHECK(st.mem_total_kb == 16000000);
+    CHECK_EQ_STR(st.vpn, "wg0");
+    status_sampler_free(&s);
+}
 int main(void)
 {
     if (!mkdtemp(root))
@@ -318,6 +387,7 @@ int main(void)
     RUN(two_batteries_charging_by_charge);
     RUN(no_battery_desktop);
     RUN(backlight);
+    RUN(sample_only_wanted);
     RUN(cpu_and_memory);
     RUN(wifi_signal_and_traffic);
     RUN(vpn_detection);
