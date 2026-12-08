@@ -35,6 +35,14 @@ foreach name, src : unit_tests
            'DECKWM_SOURCE_THEMES=' + meson.project_source_root() / 'data/themes'])
 endforeach
 
+# pulseloop.c is libpulse's main loop interface without calls into
+# libpulse, so it is tested on its own with only libpulse's headers.
+test('pulseloop', executable('test_pulseloop',
+    files('unit/test_pulseloop.c', '../src/pulseloop.c'),
+    include_directories : include_directories('unit'),
+    dependencies : [core, libpulse.partial_dependency(compile_args : true, includes : true)]),
+  suite : 'unit', env : [lsan_env])
+
 testclient = executable('deckwm-testclient',
   meson.project_source_root() / 'tools/testclient.c',
   dependencies : [xcb, xcb_icccm, xcb_randr])

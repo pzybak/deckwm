@@ -1,57 +1,49 @@
 /* Volume and mute from the sound server (PulseAudio or PipeWire's Pulse
- * layer) through libpulse. libpulse runs in its own thread; changes are
- * pushed to deckwm's loop through an eventfd, so nothing polls. If the
- * server goes away, it reconnects every few seconds. */
+ * layer) through libpulse. libpulse runs on deckwm's own loop (see
+ * pulseloop.c), so its callbacks run on deckwm's thread and nothing
+ * polls. If the server goes away, it reconnects every few seconds. */
 #include "volume.h"
 #include "log.h"
+#include "pulseloop.h"
 
-#include <poll.h>
-#include <pthread.h>
 #include <pulse/pulseaudio.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
 
 #define RETRY_USEC (3 * 1000 * 1000)
 
 static struct {
-    pa_threaded_mainloop *ml;
+    pa_mainloop_api *api;
     pa_context *ctx;
     pa_time_event *retry;
-    int efd;
-    struct loop *loop;
     volume_cb cb;
     void *cb_data;
-    pthread_mutex_t lock;       /* guards `state` */
     struct volume_state state;
     char where[256];            /* sink and port last seen */
-    /* The default sink and source (mainloop thread only): events about
-     * other devices, monitors included, are ignored. */
+    /* The default sink and source: events about other devices, monitors
+     * included, are ignored. */
     uint32_t sink_idx, source_idx;
-    bool ready;                 /* context is READY (mainloop thread's view) */
+    bool ready;                 /* context is READY */
     char server[256];
-} v = { .efd = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .sink_idx = PA_INVALID_INDEX,
-        .source_idx = PA_INVALID_INDEX };
+} v = { .sink_idx = PA_INVALID_INDEX, .source_idx = PA_INVALID_INDEX };
 
 static void notify(void)
 {
-    uint64_t one = 1;
-    if (write(v.efd, &one, sizeof one) < 0) {
-        /* eventfd full can't happen with a counter; ignore */
-    }
+    const struct volume_state *s = &v.state;
+    log_debug("volume: %s%d%%%s%s", s->connected ? "" : "disconnected, ", s->percent,
+              s->muted ? " muted" : "", s->mic_known && s->mic_muted ? ", mic muted" : "");
+    if (v.cb)
+        v.cb(v.cb_data, s);
 }
 
 static void set_connected(bool c)
 {
-    pthread_mutex_lock(&v.lock);
     bool changed = v.state.connected != c;
     v.state.connected = c;
     if (!c)
         v.state.known = false;
-    pthread_mutex_unlock(&v.lock);
     if (changed)
         notify();
 }
@@ -75,7 +67,6 @@ static void sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *data)
     if (eol || !i)
         return;
     v.sink_idx = i->index;
-    pthread_mutex_lock(&v.lock);
     /* Servers send events for changes deckwm doesn't show (other
      * properties, streams' levels); only tell the WM about ours. */
     struct volume_state old = v.state;
@@ -93,9 +84,7 @@ static void sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *data)
     snprintf(v.state.sink, sizeof v.state.sink, "%s", i->description ? i->description : i->name);
     snprintf(v.state.port, sizeof v.state.port, "%s",
              i->active_port && i->active_port->description ? i->active_port->description : "");
-    bool changed = !same_state(&old, &v.state);
-    pthread_mutex_unlock(&v.lock);
-    if (changed)
+    if (!same_state(&old, &v.state))
         notify();
 }
 
@@ -104,14 +93,11 @@ static void source_cb(pa_context *c, const pa_source_info *i, int eol, void *dat
     if (eol || !i)
         return;
     v.source_idx = i->index;
-    pthread_mutex_lock(&v.lock);
     struct volume_state old = v.state;
     v.state.mic_known = true;
     v.state.mic_muted = i->mute;
     snprintf(v.state.mic, sizeof v.state.mic, "%s", i->description ? i->description : i->name);
-    bool changed = !same_state(&old, &v.state);
-    pthread_mutex_unlock(&v.lock);
-    if (changed)
+    if (!same_state(&old, &v.state))
         notify();
 }
 
@@ -188,10 +174,9 @@ static void schedule_retry(void)
 {
     if (v.retry)
         return;
-    pa_mainloop_api *api = pa_threaded_mainloop_get_api(v.ml);
     struct timeval tv;
     pa_timeval_add(pa_gettimeofday(&tv), RETRY_USEC);
-    v.retry = api->time_new(api, &tv, retry_cb, NULL);
+    v.retry = v.api->time_new(v.api, &tv, retry_cb, NULL);
 }
 
 static void state_cb(pa_context *c, void *data)
@@ -221,7 +206,6 @@ static void state_cb(pa_context *c, void *data)
     }
 }
 
-/* Called with the mainloop lock held (or from mainloop callbacks). */
 static void connect_ctx(void)
 {
     if (v.ctx)
@@ -229,7 +213,7 @@ static void connect_ctx(void)
     pa_proplist *pl = pa_proplist_new();
     pa_proplist_sets(pl, PA_PROP_APPLICATION_NAME, "deckwm");
     pa_proplist_sets(pl, PA_PROP_APPLICATION_ID, "org.deckwm");
-    v.ctx = pa_context_new_with_proplist(pa_threaded_mainloop_get_api(v.ml), "deckwm", pl);
+    v.ctx = pa_context_new_with_proplist(v.api, "deckwm", pl);
     pa_proplist_free(pl);
     if (!v.ctx) {
         schedule_retry();
@@ -242,67 +226,35 @@ static void connect_ctx(void)
     }
 }
 
-static void efd_ready(void *data, int fd, short revents)
-{
-    uint64_t n;
-    if (read(fd, &n, sizeof n) < 0)
-        return;
-    struct volume_state s;
-    volume_get(&s);
-    /* Logged here, on deckwm's thread; the log isn't for two threads. */
-    log_debug("volume: %s%d%%%s%s", s.connected ? "" : "disconnected, ", s.percent,
-              s.muted ? " muted" : "", s.mic_known && s.mic_muted ? ", mic muted" : "");
-    if (v.cb)
-        v.cb(v.cb_data, &s);
-}
-
 bool volume_init(struct loop *loop, const char *server, volume_cb cb, void *data)
 {
-    v.loop = loop;
     v.cb = cb;
     v.cb_data = data;
     snprintf(v.server, sizeof v.server, "%s", server ? server : "");
-    v.efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (v.efd < 0 || loop_add_fd(loop, v.efd, POLLIN, efd_ready, NULL) < 0)
+    v.api = pulseloop_new(loop);
+    if (!v.api)
         return false;
-    v.ml = pa_threaded_mainloop_new();
-    if (!v.ml)
-        return false;
-    pa_threaded_mainloop_lock(v.ml);
     connect_ctx();
-    pa_threaded_mainloop_unlock(v.ml);
-    if (pa_threaded_mainloop_start(v.ml) < 0) {
-        pa_threaded_mainloop_free(v.ml);
-        v.ml = NULL;
-        return false;
-    }
     return true;
 }
 
 void volume_fini(void)
 {
-    if (v.ml) {
-        pa_threaded_mainloop_lock(v.ml);
-        if (v.retry) {
-            pa_threaded_mainloop_get_api(v.ml)->time_free(v.retry);
-            v.retry = NULL;
-        }
-        if (v.ctx) {
-            pa_context_set_state_callback(v.ctx, NULL, NULL);
-            pa_context_disconnect(v.ctx);
-            pa_context_unref(v.ctx);
-            v.ctx = NULL;
-        }
-        pa_threaded_mainloop_unlock(v.ml);
-        pa_threaded_mainloop_stop(v.ml);
-        pa_threaded_mainloop_free(v.ml);
-        v.ml = NULL;
+    if (v.retry) {
+        v.api->time_free(v.retry);
+        v.retry = NULL;
     }
-    if (v.efd >= 0) {
-        loop_remove_fd(v.loop, v.efd);
-        close(v.efd);
-        v.efd = -1;
+    if (v.ctx) {
+        pa_context_set_state_callback(v.ctx, NULL, NULL);
+        pa_context_set_subscribe_callback(v.ctx, NULL, NULL);
+        pa_context_disconnect(v.ctx);
+        pa_context_unref(v.ctx);
+        v.ctx = NULL;
     }
+    /* Frees whatever libpulse still had on the loop. */
+    pulseloop_free(v.api);
+    v.api = NULL;
+    v.ready = false;
     memset(&v.state, 0, sizeof v.state);
 }
 
@@ -334,40 +286,24 @@ static void step_cb(pa_context *c, const pa_sink_info *i, int eol, void *data)
         pa_operation_unref(op);
 }
 
-static bool run_locked(bool (*fn)(void *), void *arg)
+static bool do_step(int delta)
 {
-    if (!v.ml)
-        return false;
-    pa_threaded_mainloop_lock(v.ml);
-    bool ok = v.ctx && v.ready && fn(arg);
-    pa_threaded_mainloop_unlock(v.ml);
-    return ok;
-}
-
-static bool do_step(void *arg)
-{
-    pa_operation *op = pa_context_get_sink_info_by_name(v.ctx, "@DEFAULT_SINK@", step_cb, arg);
+    pa_operation *op = pa_context_get_sink_info_by_name(v.ctx, "@DEFAULT_SINK@", step_cb,
+                                                        (void *)(intptr_t)delta);
     if (op)
         pa_operation_unref(op);
     return op != NULL;
 }
 
-static bool do_mute(void *arg)
+static bool do_mute(bool mic)
 {
     pa_operation *op;
-    if (arg) {
-        bool m;
-        pthread_mutex_lock(&v.lock);
-        m = v.state.mic_muted;
-        pthread_mutex_unlock(&v.lock);
-        op = pa_context_set_source_mute_by_name(v.ctx, "@DEFAULT_SOURCE@", !m, NULL, NULL);
-    } else {
-        bool m;
-        pthread_mutex_lock(&v.lock);
-        m = v.state.muted;
-        pthread_mutex_unlock(&v.lock);
-        op = pa_context_set_sink_mute_by_name(v.ctx, "@DEFAULT_SINK@", !m, NULL, NULL);
-    }
+    if (mic)
+        op = pa_context_set_source_mute_by_name(v.ctx, "@DEFAULT_SOURCE@", !v.state.mic_muted,
+                                                NULL, NULL);
+    else
+        op = pa_context_set_sink_mute_by_name(v.ctx, "@DEFAULT_SINK@", !v.state.muted, NULL,
+                                              NULL);
     if (op)
         pa_operation_unref(op);
     return op != NULL;
@@ -375,22 +311,20 @@ static bool do_mute(void *arg)
 
 bool volume_step(int delta)
 {
-    return delta && run_locked(do_step, (void *)(intptr_t)delta);
+    return delta && v.ctx && v.ready && do_step(delta);
 }
 
 bool volume_toggle_mute(void)
 {
-    return run_locked(do_mute, NULL);
+    return v.ctx && v.ready && do_mute(false);
 }
 
 bool volume_toggle_mic(void)
 {
-    return run_locked(do_mute, (void *)1);
+    return v.ctx && v.ready && do_mute(true);
 }
 
 void volume_get(struct volume_state *out)
 {
-    pthread_mutex_lock(&v.lock);
     *out = v.state;
-    pthread_mutex_unlock(&v.lock);
 }

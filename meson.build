@@ -36,7 +36,8 @@ xcb_icccm = dependency('xcb-icccm')
 xcb_res = dependency('xcb-res')
 xcb_randr = dependency('xcb-randr')
 libsystemd = dependency('libsystemd')
-sys_deps = [dependency('libpulse'), dependency('threads'), libsystemd]
+libpulse = dependency('libpulse')
+sys_deps = [libpulse, libsystemd]
 gfx_deps = [
   dependency('egl'),
   dependency('glesv2'),
@@ -121,6 +122,7 @@ wm_src = files(
   'src/main.c',
   'src/output.c',
   'src/query.c',
+  'src/pulseloop.c',
   'src/restart.c',
   'src/boot.c',
   'src/startup.c',
