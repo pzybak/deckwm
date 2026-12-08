@@ -157,7 +157,7 @@ static void relayout(void)
 void tray_place(int x, int y, int size, int spacing, bool vertical)
 {
     if (tray.placed && tray.x == x && tray.y == y && tray.size == size &&
-        tray.vertical == vertical)
+        tray.spacing == spacing && tray.vertical == vertical)
         return;
     tray.x = x;
     tray.y = y;
