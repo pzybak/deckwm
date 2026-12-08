@@ -64,6 +64,9 @@ const char *font_family(const struct font *f);
  * glyphs become .notdef boxes); free with shaped_free(). */
 struct shaped text_shape(struct font *f, const char *utf8, size_t len);
 void shaped_free(struct shaped *s);
+/* The same from the font's cache of recently shaped text: no copy, owned
+ * by the font, valid until the next text call with this font. */
+const struct shaped *text_shape_cached(struct font *f, const char *utf8, size_t len);
 int text_width(struct font *f, const char *utf8);
 /* How many leading bytes of utf8 fit in max_px. */
 size_t text_fit(struct font *f, const char *utf8, int max_px);
