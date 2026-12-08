@@ -54,12 +54,17 @@ uint32_t notify_add(struct notify_list *l, uint32_t replaces_id, const char *app
 /* Remove a shown card. Returns false if it isn't shown. */
 bool notify_remove(struct notify_list *l, uint32_t id);
 struct notif *notify_find(struct notify_list *l, uint32_t id);
-/* Cards whose time is up, removed; ids go to out (up to max). */
+/* Cards whose time is up, removed; ids go to out. At most max are
+ * removed; call again while it returns max. */
 size_t notify_expire(struct notify_list *l, uint64_t now, uint32_t *out, size_t max);
 /* Pause or resume a card's countdown (the pointer is over it). */
 void notify_pause(struct notif *n, bool pause, uint64_t now);
 /* Next deadline among shown cards, 0 = none. */
 uint64_t notify_next_deadline(const struct notify_list *l);
+/* When the stack next changes by itself (monotonic ms): a visible card's
+ * whole-second countdown ticks over, or any card's time is up. 0 = never
+ * (no card counts down); `now` or earlier = due already. */
+uint64_t notify_next_change(const struct notify_list *l, uint64_t now);
 void notify_list_free(struct notify_list *l);
 
 /* Where the stack goes in the work area. */
