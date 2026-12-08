@@ -8,7 +8,12 @@
  *   lock    emit Session.Lock
  *   hold    don't answer Inhibit calls yet (a slow logind)
  *   answer  answer the held Inhibit calls
- * Prints "inhibit WHAT MODE", "lockedhint 0|1" as deckwm calls in.
+ *   deny    refuse SetBrightness from now on (as polkit would outside the
+ *           active session)
+ * Prints "inhibit WHAT MODE", "lockedhint 0|1", "brightness SUBSYSTEM NAME
+ * VALUE" (or "brightness denied") as deckwm calls in. SetBrightness writes
+ * the value into $DECKWM_SYSROOT/sys/class/SUBSYSTEM/NAME/brightness, as
+ * the kernel would.
  */
 #include <errno.h>
 #include <poll.h>
@@ -26,6 +31,7 @@ static int inhib[16];
 static int ninhib;
 static int waiting;
 static int hold;
+static int deny;
 static sd_bus_message *held[8];
 static int nheld;
 
@@ -73,6 +79,33 @@ static int m_hint(sd_bus_message *m, void *ud, sd_bus_error *e)
     return sd_bus_reply_method_return(m, "");
 }
 
+static int m_brightness(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    const char *subsys, *name;
+    uint32_t value;
+    int rc = sd_bus_message_read(m, "ssu", &subsys, &name, &value);
+    if (rc < 0)
+        return rc;
+    if (deny) {
+        printf("brightness denied\n");
+        fflush(stdout);
+        return sd_bus_error_set(e, SD_BUS_ERROR_ACCESS_DENIED, "Not allowed (test)");
+    }
+    printf("brightness %s %s %u\n", subsys, name, value);
+    fflush(stdout);
+    if (strcmp(subsys, "backlight") || strchr(name, '/'))
+        return sd_bus_error_set(e, SD_BUS_ERROR_INVALID_ARGS, "bad device");
+    const char *root = getenv("DECKWM_SYSROOT");
+    char path[1024];
+    snprintf(path, sizeof path, "%s/sys/class/%s/%s/brightness", root ? root : "", subsys, name);
+    FILE *f = fopen(path, "w");
+    if (!f)
+        return sd_bus_error_set_errno(e, errno);
+    fprintf(f, "%u\n", value);
+    fclose(f);
+    return sd_bus_reply_method_return(m, "");
+}
+
 static const sd_bus_vtable mgr[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("GetSessionByPID", "u", "o", m_session, 0),
@@ -85,6 +118,7 @@ static const sd_bus_vtable mgr[] = {
 static const sd_bus_vtable ses[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("SetLockedHint", "b", "", m_hint, 0),
+    SD_BUS_METHOD("SetBrightness", "ssu", "", m_brightness, 0),
     SD_BUS_SIGNAL("Lock", "", 0),
     SD_BUS_VTABLE_END,
 };
@@ -146,6 +180,8 @@ int main(void)
                     sd_bus_emit_signal(bus, MGR, NAME ".Manager", "PrepareForSleep", "b", 0);
                 } else if (!strcmp(line, "lock")) {
                     sd_bus_emit_signal(bus, SESSION, NAME ".Session", "Lock", "");
+                } else if (!strcmp(line, "deny")) {
+                    deny = 1;
                 } else if (!strcmp(line, "hold")) {
                     hold = 1;
                 } else if (!strcmp(line, "answer")) {

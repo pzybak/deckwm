@@ -132,6 +132,11 @@ Close the window; reload the config; exit.
 .TP
 .B Volume, brightness, Wi\-Fi and display keys
 Change the setting and show a readout of what the system reports.
+Brightness is set through logind (the session's SetBrightness), which
+needs no privileges in the active local session; without a logind
+session, or if logind refuses, deckwm runs
+.BR brightnessctl (1)
+instead.
 .SH COMMANDS
 Commands run from key bindings, the console's
 .B :

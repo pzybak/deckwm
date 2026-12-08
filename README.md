@@ -48,7 +48,8 @@ meson compile -C build
 sudo meson install -C build
 ```
 
-Optional: brightnessctl (brightness keys), xrandr (display key), a
+Optional: xrandr (display key), brightnessctl (brightness keys, only
+without logind; with it deckwm asks logind), a
 terminal (kitty, alacritty, wezterm, foot, st, urxvt or xterm).
 
 ## Start
