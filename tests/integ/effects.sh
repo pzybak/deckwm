@@ -248,6 +248,27 @@ if command -v xterm >/dev/null; then
         fail "$1: the screen differs from a whole redraw"
     }
     same "partial redraws"
+    # Issue #9: changes far apart stay separate areas within one frame.
+    # Two windows get a new square at the same moment, again and again; an
+    # area left out would keep an old gray on screen.
+    spawn_client pa --class PairA --bg 404040
+    spawn_client pb --class PairB --bg 404040
+    sleep 0.8
+    m0=$($DECKWM_MSG -f compositor.redraws.partial_multi get_diag)
+    "$DECKWM_TESTCLIENT" --paint-pair "$pa_WIN" "$pb_WIN" 20 || fail "paint-pair failed"
+    sleep 0.3
+    # The screen as partial frames left it (same() below heals the screen
+    # with its first whole redraw, so look before it). The last gray is
+    # 0x20 + 19 * 37 % 0xc0 = 0x9f; window contents have no effects.
+    "$DECKWM_TESTCLIENT" --grab-root "$shot"
+    set -- $(win_geom "$pa_WIN") $(win_geom "$pb_WIN")
+    expect_eq "$(pixel $(($1 + 30)) $(($2 + 30)))" 9f9f9f "first window's square"
+    expect_eq "$(pixel $(($5 + 30)) $(($6 + 30)))" 9f9f9f "second window's square"
+    m1=$($DECKWM_MSG -f compositor.redraws.partial_multi get_diag)
+    [ "$m1" -gt "$m0" ] || fail "far-apart changes not drawn as separate areas ($m0 -> $m1)"
+    same "separate areas"
+    kill "$pa_PID" "$pb_PID"
+    sleep 0.3
     # Issue #1: the console (and map) over a changing window stay drawn
     # through partial redraws.
     for ov in console map; do

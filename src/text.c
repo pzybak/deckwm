@@ -12,10 +12,27 @@
 
 #define MAX_FACES 16
 
+/* The glyph itself is allocated on its own so its address stays the same
+ * when the table grows: shaped text (and the shape cache) point at it. */
 struct cached {
     uint32_t key;               /* glyph index */
-    struct glyph g;
+    struct glyph *g;
     bool used;
+};
+
+/* Shaped text, kept so the same strings (titles, bar fields, measured
+ * while building decorations and then drawn) are shaped once instead of
+ * twice a frame. A few hundred entries, 4-way set associative, least
+ * recently used out first. */
+#define SHAPE_WAYS 4
+#define SHAPE_SETS 64
+struct shape_entry {
+    uint64_t hash;
+    char *text;                 /* NULL = free */
+    size_t len;
+    struct shaped s;
+    uint64_t used;              /* tick of the last use */
+    int nfaces;                 /* faces loaded when shaped */
 };
 
 struct face {
@@ -38,6 +55,8 @@ struct font {
      * redraw would sort every font on the system each time. */
     uint32_t *missing;
     size_t nmissing, capmissing;
+    struct shape_entry *shapes; /* SHAPE_SETS * SHAPE_WAYS, made on first use */
+    uint64_t shape_tick;
 };
 
 static FT_Library ft;
@@ -77,11 +96,13 @@ static bool load_face(struct face *fc, const char *path, int index, double px)
 static void free_face(struct face *fc)
 {
     for (size_t i = 0; i < fc->cache_cap; i++) {
-        if (!fc->cache[i].used)
+        struct glyph *g = fc->cache[i].g;
+        if (!fc->cache[i].used || !g)
             continue;
         if (glyph_free_hook)
-            glyph_free_hook(&fc->cache[i].g);
-        free(fc->cache[i].g.pixels);
+            glyph_free_hook(g);
+        free(g->pixels);
+        free(g);
     }
     free(fc->cache);
     if (fc->hb)
@@ -174,6 +195,13 @@ void font_close(struct font *f)
     }
     free(f->coverage);
     free(f->missing);
+    if (f->shapes) {
+        for (int i = 0; i < SHAPE_SETS * SHAPE_WAYS; i++) {
+            free(f->shapes[i].text);
+            shaped_free(&f->shapes[i].s);
+        }
+        free(f->shapes);
+    }
     free(f->name);
     free(f);
     if (ft_refs > 0 && !--ft_refs)
@@ -315,46 +343,50 @@ static struct glyph *get_glyph(struct face *fc, uint32_t index)
     size_t h = index * 2654435761u % fc->cache_cap;
     while (fc->cache[h].used) {
         if (fc->cache[h].key == index)
-            return &fc->cache[h].g;
+            return fc->cache[h].g;
         h = (h + 1) % fc->cache_cap;
     }
+    struct glyph *g = calloc(1, sizeof *g);
+    if (!g)
+        return NULL;
     struct cached *e = &fc->cache[h];
     e->used = true;
     e->key = index;
+    e->g = g;
     fc->cache_n++;
     FT_Int32 flags = FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT;
     if (FT_HAS_COLOR(fc->ft))
         flags |= FT_LOAD_COLOR;
     if (FT_Load_Glyph(fc->ft, index, flags))
-        return &e->g; /* empty glyph */
+        return g; /* empty glyph */
     FT_GlyphSlot s = fc->ft->glyph;
     FT_Bitmap *b = &s->bitmap;
-    e->g.w = (int)b->width;
-    e->g.h = (int)b->rows;
-    e->g.left = s->bitmap_left;
-    e->g.top = s->bitmap_top;
-    if (!e->g.w || !e->g.h)
-        return &e->g;
+    g->w = (int)b->width;
+    g->h = (int)b->rows;
+    g->left = s->bitmap_left;
+    g->top = s->bitmap_top;
+    if (!g->w || !g->h)
+        return g;
     if (b->pixel_mode == FT_PIXEL_MODE_BGRA) {
-        e->g.color = true;
-        e->g.pixels = malloc((size_t)e->g.w * (size_t)e->g.h * 4);
-        for (int y = 0; y < e->g.h && e->g.pixels; y++)
-            memcpy(e->g.pixels + (size_t)y * (size_t)e->g.w * 4,
-                   b->buffer + (ptrdiff_t)y * b->pitch, (size_t)e->g.w * 4);
+        g->color = true;
+        g->pixels = malloc((size_t)g->w * (size_t)g->h * 4);
+        for (int y = 0; y < g->h && g->pixels; y++)
+            memcpy(g->pixels + (size_t)y * (size_t)g->w * 4,
+                   b->buffer + (ptrdiff_t)y * b->pitch, (size_t)g->w * 4);
     } else {
-        e->g.pixels = malloc((size_t)e->g.w * (size_t)e->g.h);
-        for (int y = 0; y < e->g.h && e->g.pixels; y++) {
+        g->pixels = malloc((size_t)g->w * (size_t)g->h);
+        for (int y = 0; y < g->h && g->pixels; y++) {
             const uint8_t *row = b->buffer + (ptrdiff_t)y * b->pitch;
-            uint8_t *out = e->g.pixels + (size_t)y * (size_t)e->g.w;
+            uint8_t *out = g->pixels + (size_t)y * (size_t)g->w;
             if (b->pixel_mode == FT_PIXEL_MODE_MONO) {
-                for (int x = 0; x < e->g.w; x++)
+                for (int x = 0; x < g->w; x++)
                     out[x] = (row[x >> 3] & (0x80 >> (x & 7))) ? 255 : 0;
             } else {
-                memcpy(out, row, (size_t)e->g.w);
+                memcpy(out, row, (size_t)g->w);
             }
         }
     }
-    return &e->g;
+    return g;
 }
 
 /* ---------- shaping ---------- */
@@ -387,7 +419,7 @@ static void push(struct shaped *out, size_t *cap, struct shaped_glyph g)
     out->glyphs[out->n++] = g;
 }
 
-struct shaped text_shape(struct font *f, const char *utf8, size_t len)
+static struct shaped shape_now(struct font *f, const char *utf8, size_t len)
 {
     struct shaped out = { 0 };
     size_t cap = 0;
@@ -441,29 +473,90 @@ void shaped_free(struct shaped *s)
     s->n = 0;
 }
 
+static uint64_t hash_text(const char *s, size_t len)
+{
+    uint64_t h = 14695981039346656037u; /* FNV-1a */
+    for (size_t i = 0; i < len; i++)
+        h = (h ^ (unsigned char)s[i]) * 1099511628211u;
+    return h;
+}
+
+const struct shaped *text_shape_cached(struct font *f, const char *utf8, size_t len)
+{
+    static const struct shaped none = { 0 };
+    if (!f->shapes) {
+        f->shapes = calloc(SHAPE_SETS * SHAPE_WAYS, sizeof *f->shapes);
+        if (!f->shapes)
+            return &none;
+    }
+    uint64_t h = hash_text(utf8, len);
+    struct shape_entry *set = &f->shapes[(h % SHAPE_SETS) * SHAPE_WAYS];
+    f->shape_tick++;
+    struct shape_entry *slot = &set[0];
+    for (int i = 0; i < SHAPE_WAYS; i++) {
+        struct shape_entry *e = &set[i];
+        /* Text shaped before a fallback face was loaded may now pick
+         * other faces: shape it again. */
+        if (e->text && e->hash == h && e->len == len && e->nfaces == f->nfaces &&
+            !memcmp(e->text, utf8, len)) {
+            e->used = f->shape_tick;
+            return &e->s;
+        }
+        /* A free way if there is one, else the least recently used. */
+        if (!e->text) {
+            if (slot->text)
+                slot = e;
+        } else if (slot->text && e->used < slot->used) {
+            slot = e;
+        }
+    }
+    char *copy = malloc(len + 1);
+    if (!copy)
+        return &none;
+    memcpy(copy, utf8, len);
+    copy[len] = 0;
+    /* Shaping may load a fallback face; the entry records the count after. */
+    struct shaped s = shape_now(f, utf8, len);
+    free(slot->text);
+    shaped_free(&slot->s);
+    *slot = (struct shape_entry){ .hash = h, .text = copy, .len = len, .s = s,
+                                  .used = f->shape_tick, .nfaces = f->nfaces };
+    return &slot->s;
+}
+
+struct shaped text_shape(struct font *f, const char *utf8, size_t len)
+{
+    const struct shaped *c = text_shape_cached(f, utf8, len);
+    struct shaped out = { .width = c->width };
+    if (c->n) {
+        out.glyphs = malloc(c->n * sizeof *out.glyphs);
+        if (out.glyphs) {
+            memcpy(out.glyphs, c->glyphs, c->n * sizeof *out.glyphs);
+            out.n = c->n;
+        }
+    }
+    return out;
+}
+
 int text_width(struct font *f, const char *utf8)
 {
-    struct shaped s = text_shape(f, utf8, strlen(utf8));
-    int w = s.width;
-    shaped_free(&s);
-    return w;
+    return text_shape_cached(f, utf8, strlen(utf8))->width;
 }
 
 size_t text_fit(struct font *f, const char *utf8, int max_px)
 {
     size_t len = strlen(utf8);
-    struct shaped s = text_shape(f, utf8, len);
+    const struct shaped *s = text_shape_cached(f, utf8, len);
     size_t fit = len;
-    if (s.width > max_px) {
+    if (s->width > max_px) {
         fit = 0;
-        for (size_t i = 0; i < s.n; i++) {
-            int right = (i + 1 < s.n) ? s.glyphs[i + 1].x : s.width;
+        for (size_t i = 0; i < s->n; i++) {
+            int right = (i + 1 < s->n) ? s->glyphs[i + 1].x : s->width;
             if (right > max_px)
                 break;
-            fit = i + 1 < s.n ? s.glyphs[i + 1].cluster : len;
+            fit = i + 1 < s->n ? s->glyphs[i + 1].cluster : len;
         }
     }
-    shaped_free(&s);
     return fit;
 }
 
@@ -484,13 +577,13 @@ size_t text_fallback_count(struct font *f, const char *utf8)
 int text_draw_rgba(uint8_t *buf, int stride, int bw, int bh, struct font *f,
                    const char *utf8, int x, int baseline, uint32_t rgb)
 {
-    struct shaped s = text_shape(f, utf8, strlen(utf8));
+    const struct shaped *s = text_shape_cached(f, utf8, strlen(utf8));
     uint8_t cr = (uint8_t)(rgb >> 16), cg = (uint8_t)(rgb >> 8), cb = (uint8_t)rgb;
-    for (size_t i = 0; i < s.n; i++) {
-        struct glyph *g = s.glyphs[i].g;
+    for (size_t i = 0; i < s->n; i++) {
+        struct glyph *g = s->glyphs[i].g;
         if (!g || !g->pixels)
             continue;
-        int gx = x + s.glyphs[i].x + g->left, gy = baseline + s.glyphs[i].y - g->top;
+        int gx = x + s->glyphs[i].x + g->left, gy = baseline + s->glyphs[i].y - g->top;
         for (int yy = 0; yy < g->h; yy++) {
             int py = gy + yy;
             if (py < 0 || py >= bh)
@@ -516,7 +609,5 @@ int text_draw_rgba(uint8_t *buf, int stride, int bw, int bh, struct font *f,
             }
         }
     }
-    int end = x + s.width;
-    shaped_free(&s);
-    return end;
+    return x + s->width;
 }

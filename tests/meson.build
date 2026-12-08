@@ -21,6 +21,7 @@ unit_tests = {
   'profile' : files('unit/test_profile.c'),
   'bootui' : files('unit/test_bootui.c'),
   'setup' : files('unit/test_setup.c'),
+  'damage' : files('unit/test_damage.c'),
 }
 
 lsan_env = 'LSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'lsan.supp'

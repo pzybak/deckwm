@@ -112,6 +112,57 @@ TEST(closing_frees_the_face)
     CHECK(maps_of("VT323-Regular.ttf") == 0);
 }
 
+TEST(shape_cache_gives_the_same_result)
+{
+    /* Same string twice: the cached copy. */
+    const struct shaped *a = text_shape_cached(f, "cached title", 12);
+    const struct shaped *b = text_shape_cached(f, "cached title", 12);
+    CHECK(a == b);
+    /* A prefix is its own key (len counts, not the NUL). */
+    CHECK_EQ_INT(text_shape_cached(f, "cached title", 6)->width, text_width(f, "cached"));
+    /* Many more strings than the cache holds: evicted ones come back the
+     * same when shaped again. */
+    struct shaped first = text_shape(f, "evicted 0", 9);
+    char s[32];
+    for (int i = 1; i < 2000; i++) {
+        snprintf(s, sizeof s, "evicted %d", i);
+        CHECK(text_width(f, s) > 0);
+    }
+    const struct shaped *again = text_shape_cached(f, "evicted 0", 9);
+    CHECK_EQ_INT(again->width, first.width);
+    CHECK_EQ_INT((int)again->n, (int)first.n);
+    for (size_t i = 0; i < first.n && i < again->n; i++) {
+        CHECK_EQ_INT(again->glyphs[i].x, first.glyphs[i].x);
+        CHECK(again->glyphs[i].g == first.glyphs[i].g);
+    }
+    shaped_free(&first);
+}
+
+TEST(glyphs_stay_put_as_the_cache_grows)
+{
+    /* Shaped text points at cached glyphs; growing the glyph table must
+     * not move them (ASan catches a stale pointer here). */
+    struct shaped s = text_shape(f, "Mg", 2);
+    CHECK_EQ_INT((int)s.n, 2);
+    int w0 = s.n ? (s.glyphs[0].g ? s.glyphs[0].g->w : -1) : -1;
+    char buf[8];
+    for (uint32_t cp = 0x400; cp < 0x4ff; cp++) {    /* Cyrillic: new glyphs */
+        buf[0] = (char)(0xC0 | (cp >> 6));
+        buf[1] = (char)(0x80 | (cp & 0x3f));
+        buf[2] = 0;
+        text_width(f, buf);
+    }
+    for (uint32_t cp = 0x100; cp < 0x17f; cp++) {    /* Latin Extended-A */
+        buf[0] = (char)(0xC0 | (cp >> 6));
+        buf[1] = (char)(0x80 | (cp & 0x3f));
+        buf[2] = 0;
+        text_width(f, buf);
+    }
+    if (s.n && s.glyphs[0].g)
+        CHECK_EQ_INT(s.glyphs[0].g->w, w0);
+    shaped_free(&s);
+}
+
 int main(void)
 {
     f = font_open("monospace", 20);
@@ -120,6 +171,8 @@ int main(void)
         RUN(monospace_widths_add_up);
         RUN(fit_truncates_on_glyph_boundaries);
         RUN(draws_pixels);
+        RUN(shape_cache_gives_the_same_result);
+        RUN(glyphs_stay_put_as_the_cache_grows);
     }
     RUN(visual_size_matches_bundled_fonts);
     RUN(points_to_pixels);
