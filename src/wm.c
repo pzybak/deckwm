@@ -1667,6 +1667,7 @@ void wm_fini(void)
     outputs_fini();
     loop_timer_destroy(wm.stats_timer);
     loop_timer_destroy(wm.status_timer);
+    status_sampler_free(&wm.sampler);
     loop_timer_destroy(wm.clock_timer);
     tray_fini();
     volume_fini();

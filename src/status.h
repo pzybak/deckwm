@@ -56,7 +56,22 @@ struct status {
     bool mic_muted;
 };
 
-/* Sampling state kept between calls (CPU and traffic rates). */
+/* Entry names of a sysfs class directory (grows as needed). */
+struct status_names {
+    char (*v)[64];
+    int n, cap;
+};
+
+/* How often the sampler looks for new devices even if nothing it cached
+ * has disappeared. */
+#define STATUS_REDISCOVER_MS 60000
+
+/* Sampling state kept between calls: CPU and traffic rates, and which
+ * devices to read. Finding the devices costs many more file reads than
+ * reading them, so it is done once and repeated only every
+ * STATUS_REDISCOVER_MS, when a cached device disappears, or (for power
+ * supplies and network interfaces, which come and go) when the names in
+ * their directory change. */
 struct status_sampler {
     char root[256];
     char disk_path[256];
@@ -64,9 +79,20 @@ struct status_sampler {
     bool have_cpu;
     struct netdev wifi_last;
     uint64_t last_ms;
+    /* Discovery cache. */
+    bool found;
+    uint64_t found_ms;
+    struct status_names supplies, net;    /* this sample's directory listings */
+    uint64_t supplies_sig, net_sig;       /* ...and their hashes at discovery */
+    struct status_names bats, mains;      /* system batteries, AC adapters */
+    char backlight[64];                   /* "" = none */
+    char wifi_if[64];                     /* "" = none */
+    struct status_names zones;            /* thermal zones */
+    char temp_zone[64];                   /* CPU package zone; "" = use the hottest */
 };
 
 void status_sampler_init(struct status_sampler *s, const char *root, const char *disk_path);
+void status_sampler_free(struct status_sampler *s);
 
 /* Refresh everything file-based at monotonic time now_ms. */
 void status_sample(struct status_sampler *s, struct status *st, uint64_t now_ms);
