@@ -598,6 +598,14 @@ bool lock_active(void)
     return L.pid != 0;
 }
 
+sd_bus *lock_session_bus(const char **path)
+{
+    if (!L.sys.bus || !L.session[0])
+        return NULL;
+    *path = L.session;
+    return L.sys.bus;
+}
+
 /* ---------- idle ---------- */
 
 static int64_t idle_ms(void)

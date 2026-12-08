@@ -16,6 +16,10 @@ void lock_fini(void);
 /* Lock now. False with *err (static) if it can't. */
 bool lock_now(const char **err);
 bool lock_active(void);
+/* The system bus connection to logind and our session's object path, for
+ * other calls on the session (brightness). NULL when not in a session. */
+typedef struct sd_bus sd_bus;
+sd_bus *lock_session_bus(const char **path);
 void lock_dump(struct json_writer *w);
 
 /* Boot panel lines: the logind session and the locker. */
