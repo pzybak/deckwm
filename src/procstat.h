@@ -28,16 +28,25 @@ struct proc_entry {
     pid_t pid, ppid;
     uint64_t ticks, rss_kb, io;
     bool have_io;
+    bool io_read;           /* io is read on first use, see procstat_sample_tree */
+    int child, sibling;     /* first child and next sibling (indices; -1 = none) */
+    unsigned visit;         /* last tree walk that counted this entry */
 };
 struct proc_table {
     struct proc_entry *e;
     size_t n, cap;
+    int *slot;              /* pid -> index (open addressing; -1 = empty) */
+    size_t nslot;
+    unsigned visit;
+    char root[256];
 };
-/* Read all of root/<pid>. Returns false only on a missing root. */
+/* Read root/<pid>/stat for every process. Returns false only on a missing
+ * root. */
 bool procstat_scan(const char *root, struct proc_table *t);
 void procstat_table_free(struct proc_table *t);
-/* Sample s->pid and all its descendants from a table taken at now_ms. */
-bool procstat_sample_tree(const struct proc_table *t, struct proc_stats *s, uint64_t now_ms);
+/* Sample s->pid and all its descendants from a table taken at now_ms.
+ * Disk I/O is read here, only for the processes in the tree. */
+bool procstat_sample_tree(struct proc_table *t, struct proc_stats *s, uint64_t now_ms);
 
 /* Human-readable sizes: "512M", "1.2G", "980k" (input in KB). */
 void procstat_fmt_kb(char *out, size_t len, double kb);
