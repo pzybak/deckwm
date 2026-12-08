@@ -98,12 +98,22 @@ start_wm -c "$DECKWM_TEST_TMP/cfg"
 # isn't repainted either. Its readings settle after two samples.
 spawn_client idle
 sleep 5
-a0=$(asks wm.c)
-sleep 4.5
-a1=$(asks wm.c)
 # Before the fix: every second, every status sample and the frame every
-# stats sample (about 8). A minute can turn over meanwhile.
-[ $((${a1:-0} - ${a0:-0})) -le 1 ] || fail "bar or frame repainted while nothing changed ($a0 -> $a1)"
+# stats sample (about 8 in 4.5 s), every time. Now only a real change asks:
+# a minute turning over, or the idle client's real CPU reading flickering
+# to 0.1% (it's read from the real /proc, and a busy machine makes that
+# happen now and then). So one quiet window out of three proves it.
+quiet=no
+for try in 1 2 3; do
+    a0=$(asks wm.c)
+    sleep 4.5
+    a1=$(asks wm.c)
+    if [ $((${a1:-0} - ${a0:-0})) -le 1 ]; then
+        quiet=yes
+        break
+    fi
+done
+[ "$quiet" = yes ] || fail "bar or frame repainted while nothing changed ($a0 -> $a1)"
 # A new reading shows by the next sample, as a partial redraw that looks
 # the same as a whole one.
 p0=$($DECKWM_MSG -f compositor.redraws.partial get_diag)

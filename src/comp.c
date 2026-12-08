@@ -2384,7 +2384,21 @@ bool comp_init(void)
     xcb_xfixes_set_window_shape_region(wm.conn, comp.overlay, XCB_SHAPE_SK_INPUT, 0, 0, empty);
     xcb_xfixes_destroy_region(wm.conn, empty);
 
-    if (!egl_setup()) {
+    /* No disk shader cache for deckwm itself: its few small shaders
+     * compile in milliseconds, while Mesa's cache, shared with every
+     * other program, can make the process that adds an entry rewrite and
+     * evict gigabytes of it (seen on the T490: GBs written in hours).
+     * Mesa may read this anywhere during setup (display, context, first
+     * compile), so it stays set until setup is done and is then removed,
+     * so programs deckwm starts keep their cache. A value the user set is
+     * left alone. */
+    bool own_env = !getenv("MESA_SHADER_CACHE_DISABLE");
+    if (own_env)
+        setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
+    bool ok = egl_setup();
+    if (own_env)
+        unsetenv("MESA_SHADER_CACHE_DISABLE");
+    if (!ok) {
         comp_fini();
         return false;
     }
