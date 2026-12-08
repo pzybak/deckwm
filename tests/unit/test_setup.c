@@ -91,7 +91,7 @@ TEST(default_config_edits_parse)
         { "set $mod", "Mod1" }, { "set $term", "xterm" }, { "theme", "sprawl-noir" },
         { "font_size", "11" }, { "effects", "no" }, { "effects_battery", "30" },
         { "animation_ms", "0" }, { "bar position", "left" },
-        { "bar fields", "grid clock tray" }, { "bar seconds", "no" }, { "bar date", "no" },
+        { "bar fields", "grid clock tray" }, { "bar seconds", "yes" }, { "bar date", "no" },
         { "lock idle", "0" }, { "lock dpms", "120" }, { "osd position", "top" },
         { "notify position", "bottom-left" },
     };
@@ -107,6 +107,7 @@ TEST(default_config_edits_parse)
     CHECK(c->font_size == 11);
     CHECK(!c->effects);
     CHECK_EQ_INT(c->bar.nfields, 3);
+    CHECK(c->bar.seconds);
     CHECK_EQ_INT(c->lock_idle_min, 0);
     CHECK_EQ_INT(c->lock_dpms_s, 120);
     CHECK_EQ_INT(c->notify_corner, 3);

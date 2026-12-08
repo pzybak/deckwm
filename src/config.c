@@ -832,7 +832,8 @@ static struct config *config_new(void)
                                BF_TRAY };
     memcpy(c->bar.fields, def, sizeof def);
     c->bar.nfields = (int)(sizeof def / sizeof *def);
-    c->bar.seconds = true;
+    /* HH:MM: the clock then wakes once a minute instead of every second. */
+    c->bar.seconds = false;
     c->bar.date = true;
     snprintf(c->compositor_backend, sizeof c->compositor_backend, "auto");
     return c;
