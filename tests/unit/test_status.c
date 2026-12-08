@@ -25,6 +25,14 @@ static void put(const char *path, const char *text)
     fclose(f);
 }
 
+/* Remove root/path and everything under it. */
+static void rm(const char *path)
+{
+    char cmd[600];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s%s'", root, path);
+    if (system(cmd) != 0)
+        abort();
+}
 static void wipe(void)
 {
     char cmd[300];
@@ -116,6 +124,7 @@ TEST(cpu_and_memory)
     CHECK(st.cpu_percent > 66.6 && st.cpu_percent < 66.7);
     CHECK_EQ_INT(st.mem_total_kb, 16000000);
     CHECK_EQ_INT(st.mem_avail_kb, 9000000);
+    status_sampler_free(&s);
 }
 
 TEST(wifi_signal_and_traffic)
@@ -148,6 +157,7 @@ TEST(wifi_signal_and_traffic)
     put("/sys/class/net/wlp61s0/operstate", "down\n");
     status_sample(&s, &st, 3000);
     CHECK(!st.wifi.connected);
+    status_sampler_free(&s);
 }
 
 TEST(vpn_detection)
@@ -176,6 +186,130 @@ TEST(temperature_prefers_cpu_package)
     CHECK(status_read_temp(root) == 52.0);
 }
 
+/* Docker, libvirt and the like add dozens of interfaces. Wi-Fi and VPN
+ * must be found however many there are and in whatever order readdir
+ * returns them (only 32 were looked at before). */
+TEST(many_network_interfaces)
+{
+    wipe();
+    char p[128];
+    for (int i = 0; i < 60; i++) {
+        snprintf(p, sizeof p, "/sys/class/net/veth%02d/operstate", i);
+        put(p, "up\n");
+    }
+    put("/sys/class/net/docker0/operstate", "up\n");
+    put("/sys/class/net/br-0123456789ab/operstate", "up\n");
+    put("/sys/class/net/lo/operstate", "unknown\n");
+    put("/sys/class/net/wlp61s0/operstate", "up\n");
+    put("/sys/class/net/wlp61s0/phy80211/x", "");
+    put("/sys/class/net/wg0/operstate", "unknown\n");
+    put("/proc/stat", "cpu 1 1 1 1\n");
+    struct status_sampler s;
+    struct status st = { 0 };
+    status_sampler_init(&s, root, "/");
+    status_sample(&s, &st, 1000);
+    CHECK(st.wifi.present && st.wifi.connected);
+    CHECK_EQ_STR(st.wifi.iface, "wlp61s0");
+    CHECK_EQ_STR(st.vpn, "wg0");
+    status_sampler_free(&s);
+    char v[32];
+    status_read_vpn(root, v, sizeof v);
+    CHECK_EQ_STR(v, "wg0");
+    struct wifi w = { 0 };
+    struct netdev dev = { 0 };
+    status_read_wifi(root, &w, &dev);
+    CHECK_EQ_STR(w.iface, "wlp61s0");
+}
+/* Devices are found once and the choice is kept; new ones show up when
+ * their directory changes (power supplies, network interfaces) or at the
+ * next rediscovery, and ones that vanish are dropped at once. */
+TEST(cached_discovery)
+{
+    wipe();
+    put("/proc/stat", "cpu 1 1 1 1\n");
+    put("/sys/class/net/lo/operstate", "unknown\n");
+    put("/sys/class/thermal/thermal_zone0/type", "acpitz\n");
+    put("/sys/class/thermal/thermal_zone0/temp", "70000\n");
+    struct status_sampler s;
+    struct status st = { 0 };
+    status_sampler_init(&s, root, "/");
+    uint64_t t = 1000;
+    status_sample(&s, &st, t);
+    CHECK(!st.bat.present);
+    CHECK(!st.wifi.present);
+    CHECK_EQ_INT(st.backlight_percent, -1);
+    CHECK(st.temp_c == 70.0);
+
+    /* Hotplugged: a battery, a USB Wi-Fi stick and a VPN tunnel show at
+     * the next sample, since their directory listings change. */
+    put("/sys/class/power_supply/BAT1/type", "Battery\n");
+    put("/sys/class/power_supply/BAT1/status", "Discharging\n");
+    put("/sys/class/power_supply/BAT1/capacity", "40\n");
+    put("/sys/class/net/wlx001122334455/operstate", "up\n");
+    put("/sys/class/net/wlx001122334455/wireless/x", "");
+    put("/sys/class/net/tun0/operstate", "unknown\n");
+    status_sample(&s, &st, t += 2000);
+    CHECK(st.bat.present);
+    CHECK_EQ_INT(st.bat.percent, 40);
+    CHECK_EQ_STR(st.wifi.iface, "wlx001122334455");
+    CHECK_EQ_STR(st.vpn, "tun0");
+
+    /* A package sensor and a backlight appearing are only looked for at
+     * the next rediscovery. */
+    put("/sys/class/thermal/thermal_zone1/type", "x86_pkg_temp\n");
+    put("/sys/class/thermal/thermal_zone1/temp", "52000\n");
+    put("/sys/class/backlight/intel_backlight/brightness", "4800\n");
+    put("/sys/class/backlight/intel_backlight/max_brightness", "19200\n");
+    status_sample(&s, &st, t += 2000);
+    CHECK(st.temp_c == 70.0);
+    CHECK_EQ_INT(st.backlight_percent, -1);
+    status_sample(&s, &st, t += STATUS_REDISCOVER_MS);
+    CHECK(st.temp_c == 52.0);
+    CHECK_EQ_INT(st.backlight_percent, 25);
+
+    /* Cached values follow the files. */
+    put("/sys/class/thermal/thermal_zone1/temp", "61000\n");
+    put("/sys/class/backlight/intel_backlight/brightness", "9600\n");
+    put("/sys/class/power_supply/BAT1/capacity", "39\n");
+    status_sample(&s, &st, t += 2000);
+    CHECK(st.temp_c == 61.0);
+    CHECK_EQ_INT(st.backlight_percent, 50);
+    CHECK_EQ_INT(st.bat.percent, 39);
+
+    /* Unplugged or unloaded: gone at the next sample. */
+    rm("/sys/class/thermal/thermal_zone1");
+    rm("/sys/class/backlight/intel_backlight");
+    rm("/sys/class/power_supply/BAT1");
+    rm("/sys/class/net/wlx001122334455");
+    rm("/sys/class/net/tun0");
+    status_sample(&s, &st, t += 2000);
+    CHECK(st.temp_c == 70.0);
+    CHECK_EQ_INT(st.backlight_percent, -1);
+    CHECK(!st.bat.present);
+    CHECK(!st.wifi.present);
+    CHECK_EQ_STR(st.vpn, "");
+    status_sampler_free(&s);
+}
+/* Which zone is "the temperature". */
+TEST(temperature_zone_choice)
+{
+    wipe();
+    put("/proc/stat", "cpu 1 1 1 1\n");
+    put("/sys/class/thermal/thermal_zone0/type", "acpitz\n");
+    put("/sys/class/thermal/thermal_zone0/temp", "90000\n");
+    put("/sys/class/thermal/thermal_zone1/type", "TCPU\n");
+    put("/sys/class/thermal/thermal_zone1/temp", "60000\n");
+    put("/sys/class/thermal/thermal_zone2/type", "x86_pkg_temp\n");
+    put("/sys/class/thermal/thermal_zone2/temp", "52000\n");
+    /* x86_pkg_temp is preferred over TCPU. */
+    CHECK(status_read_temp(root) == 52.0);
+    /* No package sensor: the hottest sane zone. */
+    put("/sys/class/thermal/thermal_zone1/type", "iwlwifi_1\n");
+    put("/sys/class/thermal/thermal_zone2/type", "B0D4\n");
+    put("/sys/class/thermal/thermal_zone3/type", "pch_cannonlake\n");
+    put("/sys/class/thermal/thermal_zone3/temp", "200000\n");
+    CHECK(status_read_temp(root) == 90.0);
+}
 int main(void)
 {
     if (!mkdtemp(root))
@@ -188,6 +322,9 @@ int main(void)
     RUN(wifi_signal_and_traffic);
     RUN(vpn_detection);
     RUN(temperature_prefers_cpu_package);
+    RUN(many_network_interfaces);
+    RUN(cached_discovery);
+    RUN(temperature_zone_choice);
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
     if (system(cmd) != 0)
