@@ -2,6 +2,7 @@
 #include "atoms.h"
 #include "boot.h"
 #include "config.h"
+#include "damage.h"
 #include "deck.h"
 #include "deco.h"
 #include "fx.h"
@@ -46,8 +47,7 @@ struct cwin {
     int tex_w, tex_h;           /* allocated texture size */
     bool full_dirty;            /* copy path: re-read everything */
     uint64_t damages;           /* damage reports, for :diag */
-    bool has_dirty;
-    struct rect dirty;          /* copy path: damaged area, window coords */
+    struct dmg dirty;           /* copy path: damaged areas, window coords */
     /* Sliding in or out (ICE panels). The window is already at its final
      * place, or already unmapped; only the drawing moves. Sliding out
      * keeps the texture after the unmap until the slide ends. */
@@ -138,17 +138,17 @@ static struct {
      * back buffer is EGL_EXT_buffer_age old, so it also gets the areas of
      * the frames in between. */
     bool frame_full;            /* something without an area changed */
-    bool have_dmg;
-    struct rect frame_dmg;      /* bounding box of this frame's changes */
+    struct dmg frame_dmg;       /* this frame's changes, a few separate areas */
     bool clipping;              /* drawing is limited to `clip` */
-    struct rect clip;
+    struct rect clip;           /* one of the frame's areas at a time */
 #define DMG_HISTORY 4
-    struct { bool full; struct rect r; } hist[DMG_HISTORY]; /* [0] = last frame */
+    struct { bool full; struct dmg d; } hist[DMG_HISTORY]; /* [0] = last frame */
     bool buffer_age;
     PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC swap_damage;
     bool last_post, last_masked; /* how the previous frame was drawn */
     struct fbo glow_d;          /* the glow's quarter-size source, kept */
     uint64_t partial_frames;
+    uint64_t multi_frames;      /* partial frames with more than one area */
 } comp = { .alpha = 1.0f, .hold = -1 };
 
 static void render(void);
@@ -202,18 +202,22 @@ static void need_area(struct rect r)
     if (r.y < 0) { r.h += r.y; r.y = 0; }
     if (r.x + r.w > comp.sw) r.w = comp.sw - r.x;
     if (r.y + r.h > comp.sh) r.h = comp.sh - r.y;
+    dmg_add(&comp.frame_dmg, r, DMG_MAX);
+}
+
+/* Could something drawn inside r (before the slide shift) show in the
+ * area being drawn? Always during a whole frame. Drawing outside the
+ * scissor changes nothing, so skipping it keeps the picture the same;
+ * a pixel of slack covers a fractional shift. */
+static bool shows_in_clip(struct rect r)
+{
+    if (!comp.clipping)
+        return true;
     if (r.w <= 0 || r.h <= 0)
-        return;
-    if (!comp.have_dmg) {
-        comp.frame_dmg = r;
-        comp.have_dmg = true;
-        return;
-    }
-    struct rect *d = &comp.frame_dmg;
-    int x0 = r.x < d->x ? r.x : d->x, y0 = r.y < d->y ? r.y : d->y;
-    int x1 = r.x + r.w > d->x + d->w ? r.x + r.w : d->x + d->w;
-    int y1 = r.y + r.h > d->y + d->h ? r.y + r.h : d->y + d->h;
-    *d = (struct rect){ x0, y0, x1 - x0, y1 - y0 };
+        return false;
+    int x = r.x + (int)comp.shift_x - 1, y = r.y + (int)comp.shift_y - 1;
+    struct rect c = comp.clip;
+    return x < c.x + c.w && c.x < x + r.w + 2 && y < c.y + c.h && c.y < y + r.h + 2;
 }
 
 void comp_schedule_from(const char *who)
@@ -532,7 +536,24 @@ static void draw_text(struct font *f, const char *s, int x, int baseline, int cl
     /* Text sits on deckwm's own panels; the mask is already dark there. */
     if (!f || !*s || comp.mask_mode)
         return;
-    struct shaped sh = text_shape(f, s, strlen(s));
+    /* Shaped once, for measuring and drawing alike (the font's cache). */
+    const struct shaped *shp = text_shape_cached(f, s, strlen(s));
+    const struct shaped sh = *shp;
+    /* During a partial frame, text wholly outside the frame's area would
+     * draw nothing: skip it. (The same glyphs as drawn below.) */
+    bool seen = !comp.clipping;
+    for (size_t i = 0; i < sh.n && !seen; i++) {
+        struct glyph *g = sh.glyphs[i].g;
+        if (!g || !g->pixels)
+            continue;
+        int right = (i + 1 < sh.n ? sh.glyphs[i + 1].x : sh.width);
+        if (right > clip_w)
+            break;
+        seen = shows_in_clip((struct rect){ x + sh.glyphs[i].x + g->left,
+                                            baseline + sh.glyphs[i].y - g->top, g->w, g->h });
+    }
+    if (!seen)
+        return;
     /* Placing glyphs may restart the atlas; place all first, then emit. */
     uint32_t gen = atlas.gen;
     for (size_t i = 0; i < sh.n; i++)
@@ -562,7 +583,6 @@ static void draw_text(struct font *f, const char *s, int x, int baseline, int cl
         verts_push(x0, y0, u0, v0); verts_push(x1, y0, u1, v0); verts_push(x1, y1, u1, v1);
         verts_push(x0, y0, u0, v0); verts_push(x1, y1, u1, v1); verts_push(x0, y1, u0, v1);
     }
-    shaped_free(&sh);
     if (!atlas.nverts)
         return;
     glUseProgram(atlas.prog);
@@ -977,7 +997,9 @@ static void bind_pixmap(struct cwin *w)
     w->tex_h = w->h + 2 * w->bw;
 }
 
-/* Copy path: read the damaged area with (SHM) GetImage and upload it. */
+static void copy_area(struct cwin *w, struct rect r, int tw, int th);
+
+/* Copy path: read the damaged areas with (SHM) GetImage and upload them. */
 static void copy_damage(struct cwin *w)
 {
     int tw = w->w + 2 * w->bw, th = w->h + 2 * w->bw;
@@ -996,13 +1018,24 @@ static void copy_damage(struct cwin *w)
         w->tex_h = th;
         w->full_dirty = true;
     }
-    struct rect r = w->full_dirty ? (struct rect){ 0, 0, tw, th } : w->dirty;
+    struct dmg areas = w->dirty;
+    if (w->full_dirty) {
+        dmg_clear(&areas);
+        dmg_add(&areas, (struct rect){ 0, 0, tw, th }, 1);
+    }
+    w->full_dirty = false;
+    dmg_clear(&w->dirty);
+    for (int i = 0; i < areas.n; i++)
+        copy_area(w, areas.r[i], tw, th);
+}
+
+/* Read one area (window coords, border included) into the texture. */
+static void copy_area(struct cwin *w, struct rect r, int tw, int th)
+{
     if (r.x < 0) { r.w += r.x; r.x = 0; }
     if (r.y < 0) { r.h += r.y; r.y = 0; }
     if (r.x + r.w > tw) r.w = tw - r.x;
     if (r.y + r.h > th) r.h = th - r.y;
-    w->full_dirty = false;
-    w->has_dirty = false;
     if (r.w <= 0 || r.h <= 0)
         return;
     size_t size = (size_t)r.w * (size_t)r.h * 4;
@@ -1039,7 +1072,7 @@ static void update_texture(struct cwin *w)
     if (comp.use_pixmap) {
         if (!w->image)
             bind_pixmap(w);
-    } else if (w->full_dirty || w->has_dirty) {
+    } else if (w->full_dirty || w->dirty.n) {
         copy_damage(w);
     }
 }
@@ -1157,6 +1190,20 @@ static void draw_rgb_rect(struct rect r, uint32_t rgb)
                (float)(rgb & 0xff) / 255.0f, 1.0f);
 }
 
+static struct rect tri_bounds(const int *p)
+{
+    int x0 = p[0], x1 = p[0], y0 = p[1], y1 = p[1];
+    for (int i = 2; i < 6; i += 2) {
+        x0 = p[i] < x0 ? p[i] : x0;
+        x1 = p[i] > x1 ? p[i] : x1;
+        y0 = p[i + 1] < y0 ? p[i + 1] : y0;
+        y1 = p[i + 1] > y1 ? p[i + 1] : y1;
+    }
+    /* A flat triangle draws nothing anyway; keep it non-empty so the
+     * test stays on the safe side. */
+    return (struct rect){ x0, y0, x1 - x0 + 1, y1 - y0 + 1 };
+}
+
 static int measure_cb(void *ctx, const char *s)
 {
     return text_width(ctx, s);
@@ -1169,8 +1216,14 @@ static void draw_ops(const struct deco *d, struct font *f)
     for (size_t i = 0; i < d->n; i++) {
         const struct deco_op *op = &d->ops[i];
         switch (op->type) {
-        case DOP_RECT: draw_rgb_rect(op->r, op->color); break;
-        case DOP_TRI: draw_tri(op->pts, op->color); break;
+        case DOP_RECT:
+            if (shows_in_clip(op->r))
+                draw_rgb_rect(op->r, op->color);
+            break;
+        case DOP_TRI:
+            if (shows_in_clip(tri_bounds(op->pts)))
+                draw_tri(op->pts, op->color);
+            break;
         case DOP_TEXT: draw_text(f, deco_text(d, op), op->r.x, op->r.y, op->r.w, op->color); break;
         }
     }
@@ -1224,6 +1277,19 @@ static void draw_bars(void)
             draw_ops(&o->bar, o->font);
 }
 
+static GLfloat *grid_verts;
+static size_t grid_cap;
+
+/* Rectangle x0,y0 to x1,y1 as two triangles at grid_verts[n]; the
+ * diagonal runs like the unit quad's strip. */
+static size_t grid_quad(size_t n, int x0, int y0, int x1, int y1)
+{
+    const int p[12] = { x0, y0, x1, y0, x0, y1, x0, y1, x1, y0, x1, y1 };
+    for (int i = 0; i < 12; i++)
+        grid_verts[n++] = (GLfloat)p[i];
+    return n;
+}
+
 static void draw_output_grid(const struct output *o)
 {
     const struct theme *t = wm.theme;
@@ -1232,10 +1298,34 @@ static void draw_output_grid(const struct output *o)
     int step = (int)(t->grid_step * (o->scale > 0 ? o->scale : 1));
     if (step < 4)
         return;
-    for (int x = o->rect.x; x < o->rect.x + o->rect.w; x += step)
-        draw_rgb_rect((struct rect){ x, o->rect.y, 1, o->rect.h }, t->grid);
-    for (int y = o->rect.y; y < o->rect.y + o->rect.h; y += step)
-        draw_rgb_rect((struct rect){ o->rect.x, y, o->rect.w, 1 }, t->grid);
+    /* All lines in one draw: two triangles each, on the same pixel
+     * corners the one-quad-per-line drawing used. */
+    struct rect a = o->rect;
+    if (a.w <= 0 || a.h <= 0)
+        return;
+    size_t lines = (size_t)((a.w + step - 1) / step + (a.h + step - 1) / step);
+    if (lines * 12 > grid_cap) {
+        GLfloat *v = realloc(grid_verts, lines * 12 * sizeof *v);
+        if (!v)
+            return;
+        grid_verts = v;
+        grid_cap = lines * 12;
+    }
+    size_t n = 0;
+    for (int x = a.x; x < a.x + a.w; x += step)
+        n = grid_quad(n, x, a.y, x + 1, a.y + a.h);
+    for (int y = a.y; y < a.y + a.h; y += step)
+        n = grid_quad(n, a.x, y, a.x + a.w, y + 1);
+    glUseProgram(comp.prog_solid);
+    glUniform2f(comp.u_solid_screen, (GLfloat)comp.sw, (GLfloat)comp.sh);
+    glUniform2f(comp.u_solid_shift, comp.shift_x, comp.shift_y);
+    glUniform4f(comp.u_solid_rect, 0, 0, 1, 1);
+    if (comp.mask_mode)
+        glUniform4f(comp.u_solid_color, 0, 0, 0, 1);
+    else
+        set_color(comp.u_solid_color, t->grid, 1.0f);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, grid_verts);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(n / 2));
 }
 
 static void draw_background(void)
@@ -1399,12 +1489,33 @@ static bool slides_with_node(const struct cwin *w)
     return c && c->node && c->node->output == comp.tr.out;
 }
 
+/* The tallest line of text any output draws. */
+static int text_margin(void)
+{
+    int m = 0;
+    struct output *o;
+    list_for_each(o, &wm.outputs, link)
+        if (o->font && font_height(o->font) > m)
+            m = font_height(o->font);
+    return m;
+}
+
 /* Draw one window with its decorations, applying its own slide. */
 static void draw_cwin(struct cwin *w)
 {
     bool ghost = w->slide.active && w->slide.out && w->tex;
     if ((!w->mapped && !ghost) || w->input_only)
         return;
+    /* Outside this partial frame's area: nothing of it would show, so
+     * skip its decorations' build too. A line of text around the frame
+     * is kept in, in case a label pokes out of a tiny window. Its texture
+     * catches up when it is next drawn; its damage is always inside it. */
+    if (comp.clipping && !w->slide.active) {
+        int m = text_margin();
+        if (!shows_in_clip((struct rect){ w->x - m, w->y - m, w->w + 2 * w->bw + 2 * m,
+                                          w->h + 2 * w->bw + 2 * m }))
+            return;
+    }
     if (w->mapped)
         update_texture(w);
     float sx = comp.shift_x, sy = comp.shift_y, a = comp.alpha;
@@ -1570,40 +1681,55 @@ static void glow_scissor(struct rect q)
     glScissor(q.x, glow_h() - (q.y + q.h), q.w, q.h);
 }
 
-/* Glow source: the scene at a quarter size, blurred. Only the part a
- * change in `area` reaches is redone (NULL = all of it); the buffers keep
- * the rest from earlier frames. Returns the texture or 0. */
-static GLuint build_glow(const struct rect *area)
+/* Glow source: the scene at a quarter size, blurred. Only the parts the
+ * changes in `areas` reach are redone (NULL = all of it); the buffers
+ * keep the rest from earlier frames. Returns the texture or 0. */
+static GLuint build_glow(const struct dmg *areas)
 {
     int gw = glow_w(), gh = glow_h();
     if (!fbo_ensure(&comp.glow_a, gw, gh) || !fbo_ensure(&comp.glow_b, gw, gh) ||
         !fbo_ensure(&comp.glow_d, gw, gh))
         return 0;
     struct rect full = { 0, 0, gw, gh };
-    struct rect q = area ? glow_reach(*area) : full;
+    struct dmg qs = { 0 };
+    if (areas)
+        for (int i = 0; i < areas->n; i++)
+            dmg_add(&qs, glow_reach(areas->r[i]), DMG_MAX);
+    else
+        dmg_add(&qs, full, 1);
     glViewport(0, 0, gw, gh);
     glActiveTexture(GL_TEXTURE0);
 
-    /* Each pass has its own buffer, so what isn't redone stays right. */
-    glow_scissor(q);
+    /* Each pass has its own buffer, so what isn't redone stays right.
+     * Each pass is done for every area before the next pass starts, as
+     * a blur reads its source a few texels past its own area. */
     glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_d.fb);
     glUseProgram(comp.prog_down);
     glUniform2f(comp.u_down_texel, 1.0f / (GLfloat)comp.sw, 1.0f / (GLfloat)comp.sh);
     glUniform1f(comp.u_down_use_mask, comp.masked ? 1.0f : 0.0f);
     glBindTexture(GL_TEXTURE_2D, comp.scene.tex);
-    post_quad(comp.u_down_dst, comp.u_down_src, full, gw, gh,
-              (struct rect){ 0, 0, comp.sw, comp.sh }, comp.sw, comp.sh);
+    for (int i = 0; i < qs.n; i++) {
+        glow_scissor(qs.r[i]);
+        post_quad(comp.u_down_dst, comp.u_down_src, full, gw, gh,
+                  (struct rect){ 0, 0, comp.sw, comp.sh }, comp.sw, comp.sh);
+    }
 
     glUseProgram(comp.prog_blur);
     glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_b.fb);
     glUniform2f(comp.u_blur_dir, 1.0f / (GLfloat)gw, 0);
     glBindTexture(GL_TEXTURE_2D, comp.glow_d.tex);
-    post_quad(comp.u_blur_dst, comp.u_blur_src, full, gw, gh, full, gw, gh);
+    for (int i = 0; i < qs.n; i++) {
+        glow_scissor(qs.r[i]);
+        post_quad(comp.u_blur_dst, comp.u_blur_src, full, gw, gh, full, gw, gh);
+    }
 
     glBindFramebuffer(GL_FRAMEBUFFER, comp.glow_a.fb);
     glUniform2f(comp.u_blur_dir, 0, 1.0f / (GLfloat)gh);
     glBindTexture(GL_TEXTURE_2D, comp.glow_b.tex);
-    post_quad(comp.u_blur_dst, comp.u_blur_src, full, gw, gh, full, gw, gh);
+    for (int i = 0; i < qs.n; i++) {
+        glow_scissor(qs.r[i]);
+        post_quad(comp.u_blur_dst, comp.u_blur_src, full, gw, gh, full, gw, gh);
+    }
     glDisable(GL_SCISSOR_TEST);
     return comp.glow_a.tex;
 }
@@ -1631,22 +1757,20 @@ static void final_quad(struct rect r, double scale, GLuint glow)
 
 /* Scene texture to the screen with the theme's effects, per output (each
  * monitor gets its own vignette and scanline phase). */
-static void post_process(const struct rect *area)
+static void post_process(const struct dmg *scene_areas, const struct dmg *screen_areas)
 {
     glDisable(GL_BLEND);
     /* The mask (or anything, unused) on unit 2 for both passes. */
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, comp.masked ? comp.mask.tex : comp.scene.tex);
     glActiveTexture(GL_TEXTURE0);
-    GLuint glow = want_glow() ? build_glow(area) : 0;
+    GLuint glow = want_glow() ? build_glow(scene_areas) : 0;
     struct output *o;
 
-    /* To the screen, inside the frame's area when it has one. */
+    /* To the screen, inside each of the frame's areas when it has them. */
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, comp.sw, comp.sh);
-    scissor_off();
     glClearColor(0, 0, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(comp.prog_final);
     glUniform1i(comp.u_fin_scene, 0);
     glUniform1i(comp.u_fin_glowtex, 1);
@@ -1655,10 +1779,20 @@ static void post_process(const struct rect *area)
     glBindTexture(GL_TEXTURE_2D, glow ? glow : comp.scene.tex);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, comp.scene.tex);
-    if (list_empty(&wm.outputs))
-        final_quad((struct rect){ 0, 0, comp.sw, comp.sh }, 1, glow);
-    list_for_each(o, &wm.outputs, link)
-        final_quad(o->rect, o->scale, glow);
+    int n = screen_areas ? screen_areas->n : 1;
+    for (int i = 0; i < n; i++) {
+        comp.clipping = screen_areas != NULL;
+        if (screen_areas)
+            comp.clip = screen_areas->r[i];
+        scissor_off();
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (list_empty(&wm.outputs))
+            final_quad((struct rect){ 0, 0, comp.sw, comp.sh }, 1, glow);
+        list_for_each(o, &wm.outputs, link)
+            if (shows_in_clip(o->rect))
+                final_quad(o->rect, o->scale, glow);
+    }
+    comp.clipping = false;
     glEnable(GL_BLEND);
 }
 
@@ -1894,14 +2028,17 @@ static void render(void)
     /* Partial or whole? Partial when every change has an area, nothing
      * moves, and the offscreen pictures are from a frame drawn the same
      * way. */
-    bool partial = comp.have_dmg && !comp.frame_full && !running && !comp.tr.active &&
+    bool partial = comp.frame_dmg.n && !comp.frame_full && !running && !comp.tr.active &&
                    comp.ov_start == 0 && comp.frames > 0 && post == comp.last_post &&
                    comp.masked == comp.last_masked;
-    struct rect scene_area = comp.frame_dmg;
+    struct dmg scene_areas = comp.frame_dmg;
     bool glow = post && want_glow();
-    struct rect changed = fx_reach(scene_area, glow);
+    /* What changes on screen: each area plus the glow's reach around it. */
+    struct dmg changed = { 0 };
+    for (int i = 0; i < scene_areas.n; i++)
+        dmg_add(&changed, fx_reach(scene_areas.r[i], glow), DMG_MAX);
     /* The screen's back buffer: what it is missing since it was shown. */
-    struct rect screen_area = changed;
+    struct dmg screen_areas = changed;
     bool screen_partial = false;
     if (partial && comp.buffer_age) {
         EGLint age = 0;
@@ -1911,7 +2048,7 @@ static void render(void)
             if (comp.hist[i].full)
                 screen_partial = false;
             else
-                screen_area = unite(screen_area, comp.hist[i].r);
+                dmg_add_all(&screen_areas, &comp.hist[i].d, DMG_MAX);
         }
     }
     /* Without effects the scene is drawn straight to the screen, so it
@@ -1919,7 +2056,7 @@ static void render(void)
     if (partial && !post && !screen_partial)
         partial = false;
     comp.frame_full = false;
-    comp.have_dmg = false;
+    dmg_clear(&comp.frame_dmg);
 
     if (comp.masked && !partial) {
         /* Where windows show their own contents, drawn exactly like the
@@ -1936,35 +2073,43 @@ static void render(void)
     }
     glBindFramebuffer(GL_FRAMEBUFFER, post ? comp.scene.fb : 0);
     glViewport(0, 0, comp.sw, comp.sh);
-    /* The scene keeps its picture between frames when it is offscreen. */
-    if (partial) {
-        comp.clipping = true;
-        comp.clip = post ? scene_area : screen_area;
-        scissor_off();
-    }
+    /* The scene keeps its picture between frames when it is offscreen.
+     * A partial frame redraws each area on its own: cleared and drawn
+     * from scratch, so areas may overlap and still give the same pixels;
+     * what lies outside an area skips its work (see shows_in_clip). */
+    const struct dmg *areas = !partial ? NULL : post ? &scene_areas : &screen_areas;
     uint32_t bg = wm.theme ? wm.theme->background : 0x010803;
-    glClearColor((float)((bg >> 16) & 0xff) / 255.0f, (float)((bg >> 8) & 0xff) / 255.0f,
-                 (float)(bg & 0xff) / 255.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glEnableVertexAttribArray(0);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    draw_scene();
+    for (int i = 0; i < (areas ? areas->n : 1); i++) {
+        if (areas) {
+            comp.clipping = true;
+            comp.clip = areas->r[i];
+            scissor_off();
+        }
+        glClearColor((float)((bg >> 16) & 0xff) / 255.0f, (float)((bg >> 8) & 0xff) / 255.0f,
+                     (float)(bg & 0xff) / 255.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnableVertexAttribArray(0);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        draw_scene();
+    }
+    comp.clipping = false;
     if (post) {
-        /* Effects for the changed part; to the screen for what it lacks. */
-        comp.clipping = partial && screen_partial;
-        comp.clip = screen_area;
-        post_process(partial ? &scene_area : NULL);
+        /* Effects for the changed parts; to the screen for what it lacks. */
+        post_process(partial ? &scene_areas : NULL,
+                     partial && screen_partial ? &screen_areas : NULL);
     }
     comp.clipping = false;
     glDisable(GL_SCISSOR_TEST);
     memmove(&comp.hist[1], &comp.hist[0], (DMG_HISTORY - 1) * sizeof comp.hist[0]);
     comp.hist[0].full = !partial;
-    comp.hist[0].r = changed;
+    comp.hist[0].d = changed;
     comp.last_post = post;
     comp.last_masked = comp.masked;
     if (partial)
         comp.partial_frames++;
+    if (partial && areas->n > 1)
+        comp.multi_frames++;
     if (comp.pending_shot) {
         glFinish();
         write_screenshot(comp.pending_shot);
@@ -1978,9 +2123,15 @@ static void render(void)
     if (partial && screen_partial && comp.swap_damage) {
         /* Tell the X server only this part changed (GL's rows start at
          * the bottom). */
-        EGLint r[4] = { screen_area.x, comp.sh - screen_area.y - screen_area.h, screen_area.w,
-                        screen_area.h };
-        comp.swap_damage(comp.dpy, comp.surf, r, 1);
+        EGLint r[4 * DMG_MAX];
+        for (int i = 0; i < screen_areas.n; i++) {
+            struct rect a = screen_areas.r[i];
+            r[4 * i] = a.x;
+            r[4 * i + 1] = comp.sh - a.y - a.h;
+            r[4 * i + 2] = a.w;
+            r[4 * i + 3] = a.h;
+        }
+        comp.swap_damage(comp.dpy, comp.surf, r, screen_areas.n);
     } else {
         eglSwapBuffers(comp.dpy, comp.surf);
     }
@@ -2006,18 +2157,12 @@ static void prepare(void *data)
 
 /* ---------- events ---------- */
 
+/* Each area is a GetImage round trip, so a window keeps only a few. */
+#define WIN_DIRTY_MAX 4
+
 static void damage_rect(struct cwin *w, struct rect r)
 {
-    if (!w->has_dirty) {
-        w->dirty = r;
-        w->has_dirty = true;
-    } else {
-        int x0 = r.x < w->dirty.x ? r.x : w->dirty.x;
-        int y0 = r.y < w->dirty.y ? r.y : w->dirty.y;
-        int x1 = r.x + r.w > w->dirty.x + w->dirty.w ? r.x + r.w : w->dirty.x + w->dirty.w;
-        int y1 = r.y + r.h > w->dirty.y + w->dirty.h ? r.y + r.h : w->dirty.y + w->dirty.h;
-        w->dirty = (struct rect){ x0, y0, x1 - x0, y1 - y0 };
-    }
+    dmg_add(&w->dirty, r, WIN_DIRTY_MAX);
 }
 
 void comp_handle_event(const xcb_generic_event_t *ev)
@@ -2304,6 +2449,9 @@ void comp_fini(void)
      * closed after the compositor. */
     free(atlas.verts);
     memset(&atlas, 0, sizeof atlas);
+    free(grid_verts);
+    grid_verts = NULL;
+    grid_cap = 0;
     deco_free(&deco_ops);
 }
 
@@ -2355,6 +2503,7 @@ void comp_dump(struct json_writer *w)
     jw_key(w, "redraws");
     jw_obj_begin(w);
     jw_key(w, "partial"); jw_int(w, (int64_t)comp.partial_frames);
+    jw_key(w, "partial_multi"); jw_int(w, (int64_t)comp.multi_frames);
     jw_key(w, "buffer_age"); jw_bool(w, comp.buffer_age);
     jw_key(w, "by");
     jw_obj_begin(w);
