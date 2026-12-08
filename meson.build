@@ -72,6 +72,7 @@ core_src = files(
   'src/config.c',
   'src/distro.c',
   'src/console.c',
+  'src/damage.c',
   'src/deco.c',
   'src/desktop.c',
   'src/fx.c',

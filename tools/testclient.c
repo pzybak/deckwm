@@ -241,8 +241,36 @@ static int tray_icon(const char *cls, const char *hex)
     }
 }
 
+/* --paint-pair WIN1 WIN2 COUNT: COUNT times, 60 ms apart, fill a square
+ * near the top-left of both windows with a new gray, both in one request
+ * batch: two far-apart changes that reach the compositor together. */
+static int paint_pair(const char *a, const char *b, int count)
+{
+    conn = xcb_connect(NULL, NULL);
+    if (xcb_connection_has_error(conn))
+        return 1;
+    xcb_window_t w[2] = { (xcb_window_t)strtoul(a, NULL, 0), (xcb_window_t)strtoul(b, NULL, 0) };
+    xcb_gcontext_t gc = xcb_generate_id(conn);
+    xcb_create_gc(conn, gc, w[0], 0, NULL);
+    for (int i = 0; i < count; i++) {
+        uint32_t v = 0x20 + (uint32_t)(i * 37) % 0xc0, gray = v << 16 | v << 8 | v;
+        xcb_change_gc(conn, gc, XCB_GC_FOREGROUND, &gray);
+        xcb_rectangle_t r = { 10, 10, 40, 40 };
+        for (int k = 0; k < 2; k++)
+            xcb_poly_fill_rectangle(conn, w[k], gc, 1, &r);
+        xcb_flush(conn);
+        usleep(60000);
+    }
+    /* Wait until the server has done it all. */
+    free(xcb_get_input_focus_reply(conn, xcb_get_input_focus(conn), NULL));
+    xcb_disconnect(conn);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 5 && !strcmp(argv[1], "--paint-pair"))
+        return paint_pair(argv[2], argv[3], atoi(argv[4]));
     if (argc > 1 && !strcmp(argv[1], "--send"))
         return send_message(argc - 2, argv + 2);
     if (argc == 4 && !strcmp(argv[1], "--tray-icon"))
