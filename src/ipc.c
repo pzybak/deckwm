@@ -13,15 +13,18 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-/* Clients that never finish a request, or never read replies, are dropped
- * once their buffers pass this size. */
-#define MAX_PENDING_OUT (64u * 1024u * 1024u)
+/* Once this much output waits for a client, deckwm stops reading its
+ * requests until it has read some: a client that never reads can't make
+ * deckwm hold more than this plus one reply. A single reply bigger than
+ * this (a huge get_tree) still goes out whole. */
+#define MAX_PENDING_OUT (4u * 1024u * 1024u)
 
 struct ipc_client {
     struct list link;
     int fd;
     uint64_t id;
     bool deferred;          /* a request is waiting for ipc_reply_later() */
+    bool eof;               /* it shut down writing; close once answered */
     struct buf in, out;
 };
 
@@ -64,7 +67,8 @@ static void client_close(struct ipc_client *c)
 
 static void client_update_events(struct ipc_client *c)
 {
-    loop_set_fd_events(ipc.loop, c->fd, (short)(POLLIN | (c->out.len ? POLLOUT : 0)));
+    short in = c->eof || c->out.len > MAX_PENDING_OUT ? 0 : POLLIN;
+    loop_set_fd_events(ipc.loop, c->fd, (short)(in | (c->out.len ? POLLOUT : 0)));
 }
 
 static void queue_reply(struct ipc_client *c, uint32_t type, const struct buf *payload)
@@ -75,10 +79,11 @@ static void queue_reply(struct ipc_client *c, uint32_t type, const struct buf *p
     buf_append(&c->out, payload->data ? payload->data : "", payload->len);
 }
 
-/* Returns false if the client must be dropped. */
+/* Returns false if the client must be dropped. Requests past the output
+ * limit stay in c->in until the client reads (see client_progress). */
 static bool process_input(struct ipc_client *c)
 {
-    while (!c->deferred) {
+    while (!c->deferred && c->out.len <= MAX_PENDING_OUT) {
         uint32_t len, type;
         switch (ipc_read_header((const uint8_t *)c->in.data, c->in.len, &len, &type)) {
         case IPC_PARSE_SHORT:
@@ -118,27 +123,10 @@ static bool process_input(struct ipc_client *c)
         else
             c->deferred = true;
         buf_free(&reply);
-        if (c->out.oom || c->out.len > MAX_PENDING_OUT)
+        if (c->out.oom)
             return false;
     }
     return true;
-}
-
-static bool flush_output(struct ipc_client *c);
-
-void ipc_reply_later(uint64_t id, uint32_t type, const struct buf *reply)
-{
-    struct ipc_client *c;
-    list_for_each(c, &ipc.clients, link) {
-        if (c->id != id || !c->deferred)
-            continue;
-        c->deferred = false;
-        queue_reply(c, type, reply);
-        /* Requests that queued up behind this one. */
-        if (!process_input(c) || !flush_output(c))
-            client_close(c);
-        return;
-    }
 }
 
 static bool flush_output(struct ipc_client *c)
@@ -158,6 +146,48 @@ static bool flush_output(struct ipc_client *c)
     return true;
 }
 
+/* Answer what the client asked for and send what its socket takes. Once
+ * it has shut down writing and everything is answered and sent, close
+ * it. Returns false if the client was closed. */
+static bool client_progress(struct ipc_client *c)
+{
+    for (;;) {
+        if (!process_input(c)) {
+            client_close(c);
+            return false;
+        }
+        bool held = !c->deferred && c->out.len > MAX_PENDING_OUT;
+        if (!flush_output(c)) {
+            client_close(c);
+            return false;
+        }
+        /* Requests were held back and the socket took enough: go on. */
+        if (!held || c->out.len > MAX_PENDING_OUT)
+            break;
+    }
+    /* A deferred request still gets its answer: the peer may only have
+     * shut down writing. */
+    if (c->eof && !c->deferred && !c->out.len) {
+        client_close(c);
+        return false;
+    }
+    return true;
+}
+
+void ipc_reply_later(uint64_t id, uint32_t type, const struct buf *reply)
+{
+    struct ipc_client *c;
+    list_for_each(c, &ipc.clients, link) {
+        if (c->id != id || !c->deferred)
+            continue;
+        c->deferred = false;
+        queue_reply(c, type, reply);
+        /* Requests that queued up behind this one. */
+        client_progress(c);
+        return;
+    }
+}
+
 static void client_ready(void *data, int fd, short revents)
 {
     struct ipc_client *c = data;
@@ -175,15 +205,8 @@ static void client_ready(void *data, int fd, short revents)
             }
             if (n == 0) {
                 /* Peer closed its write side; still answer what we have. */
-                bool ok = process_input(c) && flush_output(c);
-                /* A deferred request still gets its answer: the peer
-                 * may only have shut down writing (as deckwm-msg does). */
-                if (ok && c->deferred) {
-                    loop_set_fd_events(ipc.loop, c->fd, 0);
-                    return;
-                }
-                client_close(c);
-                return;
+                c->eof = true;
+                break;
             }
             if (errno == EINTR)
                 continue;
@@ -192,17 +215,12 @@ static void client_ready(void *data, int fd, short revents)
             client_close(c);
             return;
         }
-        if (!process_input(c)) {
-            client_close(c);
-            return;
-        }
     }
     if ((revents & (POLLERR | POLLHUP)) && !(revents & POLLIN)) {
         client_close(c);
         return;
     }
-    if (!flush_output(c))
-        client_close(c);
+    client_progress(c);
 }
 
 static void listen_ready(void *data, int fd, short revents)

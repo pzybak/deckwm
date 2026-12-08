@@ -5,7 +5,9 @@ project('deckwm', 'c',
   default_options : [
     'c_std=c11',
     'warning_level=3',
-    'werror=true',
+    # Off so a new compiler warning can't break packagers' builds;
+    # tools/check.sh and development builds pass -Dwerror=true.
+    'werror=false',
     'buildtype=debugoptimized',
   ])
 
