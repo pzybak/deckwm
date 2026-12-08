@@ -736,10 +736,18 @@ static void sample_stats(void *data)
         if (!c->visible || c->pid <= 0)
             continue;
         c->stats.pid = c->pid;
-        /* Only that frame's numbers change on screen. */
-        if (procstat_sample_tree(&table, &c->stats, now))
-            comp_damage(c->frame_rect.x, c->frame_rect.y, c->frame_rect.w, c->frame_rect.h);
+        procstat_sample_tree(&table, &c->stats, now);
+        /* Rates are shown per interval, so the header and footer text can
+         * change even when the totals don't: repaint just those strips. */
+        const struct deco_metrics *dm = wm_deco_for(c);
+        struct rect f = c->frame_rect;
+        comp_damage(f.x, f.y, f.w, dm->header + dm->border);
+        if (dm->footer)
+            comp_damage(f.x, f.y + f.h - dm->footer - dm->border, f.w, dm->footer + dm->border);
     }
+    /* The console and the map list these numbers too. */
+    if (deck_is_open() || gridmap_is_open())
+        comp_schedule();
 }
 
 /* Floating windows keep their place relative to the output when a node
