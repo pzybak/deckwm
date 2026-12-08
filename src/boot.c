@@ -427,6 +427,9 @@ void boot_start(bool restarted)
     B.started = loop_now_ms();
     B.first_login = first_login_since_boot();
     cache_tools();
+    /* Power and network come from the status sample, which otherwise
+     * reads only what the bar shows. */
+    wm_status_refresh();
     gather();
     bool failed = any(CHECK_FAIL);
     if (!wm.config || !wm.config->boot) {
@@ -495,6 +498,7 @@ bool boot_diag(const char **err)
     B.sticky = false;
     cache_tools();
     B.mode = B_DIAG;
+    wm_status_refresh();
     gather();
     arm(500);
     comp_schedule();
@@ -601,6 +605,7 @@ void boot_dump(struct json_writer *w)
 {
     static const char *const modes[] = { "hidden", "boot", "diag" };
     static const char *const states[] = { "wait", "ok", "warn", "fail", "note" };
+    wm_status_refresh();
     gather();
     jw_obj_begin(w);
     jw_key(w, "mode"); jw_str(w, modes[B.mode]);

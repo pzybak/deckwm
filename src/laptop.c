@@ -349,6 +349,10 @@ static void show(enum kind k)
 {
     if (!comp_active())
         return;
+    /* The Wi-Fi readout names the network; the bar's sample may have left
+     * Wi-Fi out. While a readout is up the sample includes it. */
+    if (k == K_WIFI)
+        wm_status_refresh();
     if (!L.hide)
         L.hide = loop_timer_create(wm.loop, hide_cb, NULL);
     if (!L.poll)
