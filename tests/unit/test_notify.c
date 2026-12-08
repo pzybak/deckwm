@@ -80,6 +80,60 @@ TEST(list)
     notify_list_free(&l);
 }
 
+/* Issue #16: more cards expiring at once than `out` holds. Every removed
+ * card's id must come back (each gets NotificationClosed); the rest wait
+ * for the next call. */
+TEST(expire_many)
+{
+    struct notify_list l = { 0 };
+    for (int i = 0; i < 5; i++)
+        notify_add(&l, 0, "a", "s", "", NU_NORMAL, -1, NULL, 0, 0, 0, 1000, true);
+    uint32_t gone[2], seen = 0;
+    size_t n;
+    int calls = 0;
+    do {
+        n = notify_expire(&l, 1000, gone, 2);
+        CHECK(n <= 2);
+        for (size_t i = 0; i < n; i++)
+            seen |= 1u << gone[i];
+        calls++;
+    } while (n == 2 && calls < 10);
+    CHECK_EQ_INT(calls, 3);
+    CHECK_EQ_INT(l.nshown, 0);
+    CHECK_EQ_INT(seen, 0x3e); /* ids 1-5, each reported */
+    notify_list_free(&l);
+}
+
+/* Issue #7: the timer wakes for the countdown's whole seconds and for
+ * expiry, and never when nothing counts down. */
+TEST(next_change)
+{
+    struct notify_list l = { 0 };
+    uint32_t stays = notify_add(&l, 0, "a", "stays", "", NU_NORMAL, -1, NULL, 0, 0, 0, 0, true);
+    CHECK_EQ_INT(notify_next_change(&l, 100), 0);
+    /* Deadline 2500: the header shows 3s, then 2s at 500, 1s at 1500. */
+    uint32_t a = notify_add(&l, 0, "a", "a", "", NU_NORMAL, -1, NULL, 0, 0, 0, 2500, true);
+    CHECK_EQ_INT(notify_next_change(&l, 0), 500);
+    CHECK_EQ_INT(notify_next_change(&l, 499), 500);
+    CHECK_EQ_INT(notify_next_change(&l, 500), 1500);
+    CHECK_EQ_INT(notify_next_change(&l, 1700), 2500);
+    CHECK_EQ_INT(notify_next_change(&l, 2600), 2600); /* due already */
+    /* Held: no countdown. */
+    notify_pause(notify_find(&l, a), true, 600);
+    CHECK_EQ_INT(notify_next_change(&l, 700), 0);
+    notify_pause(notify_find(&l, a), false, 700); /* deadline 2600 */
+    CHECK_EQ_INT(notify_next_change(&l, 700), 1600);
+    /* A card behind "+N more" isn't drawn: only its expiry counts. */
+    notify_remove(&l, a);
+    uint32_t hidden = notify_add(&l, 0, "a", "h", "", NU_NORMAL, -1, NULL, 0, 0, 0, 3200, true);
+    for (int i = 0; i < 3; i++)
+        notify_add(&l, 0, "a", "top", "", NU_NORMAL, -1, NULL, 0, 0, 0, 0, true);
+    CHECK(l.shown[NOTIFY_VISIBLE].id == hidden);
+    CHECK_EQ_INT(notify_next_change(&l, 0), 3200);
+    CHECK(notify_find(&l, stays) != NULL);
+    notify_list_free(&l);
+}
+
 static struct theme *theme(void)
 {
     char *errs[4];
@@ -187,6 +241,8 @@ int main(void)
     RUN(markup);
     RUN(timeouts);
     RUN(list);
+    RUN(expire_many);
+    RUN(next_change);
     RUN(drawing);
     RUN(config_directives);
     return test_summary();

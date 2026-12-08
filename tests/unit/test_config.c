@@ -221,6 +221,16 @@ TEST(keyspec)
     CHECK(!config_parse_keyspec("Meta+x", &mods, &key, &len));
 }
 
+/* Issue #14: a line whose variables expand to nothing has no words and
+ * used to crash the parser. It is skipped like a blank line. */
+TEST(line_expanding_to_nothing)
+{
+    struct config *c = config_load_string("set $d\n$d\n  $d $d  \nbindsym Mod4+a nop\n", "t");
+    CHECK_EQ_INT(c->nerrors, 0);
+    CHECK_EQ_INT(c->nbindings, 1);
+    config_free(c);
+}
+
 int main(void)
 {
     if (!mkdtemp(tmpdir))
@@ -237,6 +247,7 @@ int main(void)
     RUN(missing_file);
     RUN(command_check_hook);
     RUN(keyspec);
+    RUN(line_expanding_to_nothing);
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", tmpdir);
     if (system(cmd) != 0)
