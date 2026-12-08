@@ -40,6 +40,8 @@ static struct {
     struct rect input_rect;
     bool input_mapped;
     uint32_t hover;
+    int bar_missed;             /* what the bar last showed */
+    bool bar_dnd;
     const char *why_not;        /* why we aren't serving, for the boot panel */
 } N = { .fd = -1 };
 
@@ -293,28 +295,61 @@ static void bus_prepare(void *data)
 static void tick(void *data)
 {
     uint32_t gone[32];
-    size_t n = notify_expire(&N.list, loop_now_ms(), gone, 32);
-    for (size_t i = 0; i < n; i++)
-        emit_closed(gone[i], CLOSE_EXPIRED);
+    size_t n;
+    do {
+        n = notify_expire(&N.list, loop_now_ms(), gone, 32);
+        for (size_t i = 0; i < n; i++)
+            emit_closed(gone[i], CLOSE_EXPIRED);
+    } while (n == 32);
     changed();
+}
+
+/* Wake up when the stack next changes by itself: a countdown's whole
+ * second or an expiry. Nothing counts down: no wake-ups at all. */
+static void rearm(void)
+{
+    if (!N.tick)
+        return;
+    uint64_t now = loop_now_ms();
+    uint64_t at = notify_next_change(&N.list, now);
+    loop_timer_arm(N.tick, !at ? 0 : at > now ? at - now : 1, 0);
+}
+
+/* The bar shows the missed count and do-not-disturb; touch it only when
+ * one of those changes. */
+static void bar_update(void)
+{
+    if (N.list.missed == N.bar_missed && N.dnd == N.bar_dnd)
+        return;
+    N.bar_missed = N.list.missed;
+    N.bar_dnd = N.dnd;
+    wm_bars_changed();
+}
+
+static bool layout(struct font **font);
+
+/* Repaint only where the stack was and where it is now. */
+static void redraw(void)
+{
+    struct rect old = N.bounds;
+    struct font *f;
+    if (!N.list.nshown)
+        N.bounds = (struct rect){ 0 };
+    else
+        layout(&f);
+    input_update();
+    if (old.w > 0 && old.h > 0)
+        comp_damage(old.x, old.y, old.w, old.h);
+    if (N.bounds.w > 0 && N.bounds.h > 0 && memcmp(&old, &N.bounds, sizeof old))
+        comp_damage(N.bounds.x, N.bounds.y, N.bounds.w, N.bounds.h);
 }
 
 /* After any change: redraw, keep the countdown running, update the bar. */
 static void changed(void)
 {
-    if (N.tick) {
-        bool any = N.list.nshown > 0;
-        if (any && !loop_timer_armed(N.tick))
-            loop_timer_arm(N.tick, 250, 250);
-        else if (!any && loop_timer_armed(N.tick))
-            loop_timer_arm(N.tick, 0, 0);
-    }
-    if (!N.list.nshown) {
-        N.bounds = (struct rect){ 0 };
-        input_update();
-    }
-    comp_schedule();
-    wm_bars_changed();
+    rearm();
+    redraw();
+    bar_update();
 }
 
 /* ---------- drawing ---------- */
@@ -324,11 +359,13 @@ static int measure(void *ctx, const char *s)
     return text_width(ctx, s);
 }
 
-const struct deco *notifyd_ops(struct font **font)
+/* Lay the stack out on the focused output: drawing ops, click regions
+ * and bounds. False (bounds left alone) when there is nothing to draw. */
+static bool layout(struct font **font)
 {
     struct output *o = wm.focus_out;
     if (!N.list.nshown || !o || !o->font || !wm.theme)
-        return NULL;
+        return false;
     struct notify_metrics m = { .pad = o->pad > 2 ? o->pad : 2, .ascent = font_ascent(o->font),
                                 .line = font_height(o->font),
                                 .border = o->deco.border > 0 ? o->deco.border : 1,
@@ -336,8 +373,15 @@ const struct deco *notifyd_ops(struct font **font)
     int corner = wm.config ? wm.config->notify_corner : NC_TOP_RIGHT;
     notify_build(&N.ops, wm.theme, &m, o->workarea, (enum notify_corner)corner, &N.list,
                  loop_now_ms(), measure, o->font, N.hits, MAX_HITS, &N.nhits, &N.bounds);
-    input_update();
     *font = o->font;
+    return true;
+}
+
+const struct deco *notifyd_ops(struct font **font)
+{
+    if (!layout(font))
+        return NULL;
+    input_update();
     return &N.ops;
 }
 
@@ -406,7 +450,9 @@ static void hover(uint32_t id)
     notify_pause(notify_find(&N.list, N.hover), false, now);
     notify_pause(notify_find(&N.list, id), true, now);
     N.hover = id;
-    comp_schedule();
+    /* "held", or a fresh countdown after the pointer leaves. */
+    rearm();
+    redraw();
 }
 
 bool notifyd_motion(const xcb_motion_notify_event_t *ev)
@@ -507,7 +553,7 @@ bool notifyd_history(const char **err)
     }
     /* Looking at them counts as having seen them. */
     N.list.missed = 0;
-    wm_bars_changed();
+    bar_update();
     return deck_pick("notifications:", lp, np, vp, N.list.nhist, history_pick, err);
 }
 
