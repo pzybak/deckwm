@@ -20,16 +20,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <systemd/sd-bus.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef HAVE_XCB_SCREENSAVER
 #include <xcb/screensaver.h>
 #endif
+#ifdef HAVE_XCB_DPMS
+#include <xcb/dpms.h>
+#endif
 
 #define LOGIN1 "org.freedesktop.login1"
 #define SS_NAME "org.freedesktop.ScreenSaver"
 #define MAX_INHIBIT 32
+/* Without pidfd_open (kernels before 5.3): how often to look whether
+ * xsecurelock is still there. */
+#define WATCH_POLL_MS 500
+/* How often to look again whether the user is idle while a focused
+ * fullscreen window keeps the screen awake, or the X server can't say. */
+#define IDLE_RECHECK_MS 10000
+/* How often to ask whether the display is on (DPMS); faster while it is
+ * off, so drawing resumes soon after it comes back. */
+#define DISPLAY_ON_POLL_MS 2000
+#define DISPLAY_OFF_POLL_MS 500
 
 /* An sd-bus connection driven by deckwm's loop. */
 struct busl {
@@ -40,18 +54,24 @@ struct busl {
 
 static struct {
     pid_t pid;                  /* xsecurelock, 0 = not locked */
+    int pidfd;                  /* readable once xsecurelock exits, -1 = none */
     long since;
-    struct loop_timer *watch, *idle;
+    struct loop_timer *watch, *idle, *display;
+    int idle_min;               /* `lock idle` the idle timer was armed for */
     struct busl sys, ses;
     char session[256];          /* logind session object path */
     int sleep_fd;               /* delay inhibitor, -1 = none */
+    bool inhibit_pending;       /* asked logind for one, no answer yet */
+    bool sleeping;              /* between PrepareForSleep(true) and (false) */
     bool ss_owned;
     struct { uint32_t cookie; char owner[96]; char app[64]; } inhibit[MAX_INHIBIT];
     int ninhibit;
     uint32_t next_cookie;
     uint64_t activity_ms;       /* SimulateUserActivity */
     const char *reason;
-} L = { .sleep_fd = -1 };
+    bool display_off;           /* DPMS says the display is not on */
+    bool paused;                /* told wm to stop sampling and drawing */
+} L = { .sleep_fd = -1, .pidfd = -1 };
 
 /* ---------- buses in the loop ---------- */
 
@@ -114,12 +134,6 @@ static void busl_close(struct busl *b)
     *b = (struct busl){ .fd = -1 };
 }
 
-static void buses_prepare(void *data)
-{
-    busl_dispatch(&L.sys);
-    busl_dispatch(&L.ses);
-}
-
 /* ---------- logind ---------- */
 
 static void set_locked_hint(bool on)
@@ -129,6 +143,25 @@ static void set_locked_hint(bool on)
                                  "SetLockedHint", NULL, NULL, "b", on);
 }
 
+#define INHIBIT_ARGS "ssss", "sleep", "deckwm", "Lock the screen before sleeping", "delay"
+
+/* Keep the inhibitor's file descriptor from logind's answer r. */
+static void keep_inhibitor(sd_bus_message *r, const char *error)
+{
+    int fd = -1;
+    if (!error && r && sd_bus_message_read(r, "h", &fd) >= 0 && fd >= 0) {
+        /* The machine went to sleep again before the answer came; holding
+         * this now would hold up that sleep. Waking takes a new one. */
+        if (!L.sleeping)
+            L.sleep_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        return;
+    }
+    log_warn("lock: logind won't wait for the lock before sleep (%s)",
+             error ? error : "no file descriptor");
+}
+
+/* At start: wait for the answer, so the boot panel can tell whether
+ * locking before sleep works. */
 static void take_sleep_inhibitor(void)
 {
     if (!L.sys.bus || L.sleep_fd >= 0)
@@ -136,16 +169,37 @@ static void take_sleep_inhibitor(void)
     sd_bus_error e = SD_BUS_ERROR_NULL;
     sd_bus_message *r = NULL;
     int rc = sd_bus_call_method(L.sys.bus, LOGIN1, "/org/freedesktop/login1",
-                                LOGIN1 ".Manager", "Inhibit", &e, &r, "ssss", "sleep", "deckwm",
-                                "Lock the screen before sleeping", "delay");
-    int fd = -1;
-    if (rc >= 0 && sd_bus_message_read(r, "h", &fd) >= 0 && fd >= 0)
-        L.sleep_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-    else
-        log_warn("lock: logind won't wait for the lock before sleep (%s)",
-                 e.message ? e.message : strerror(-rc));
+                                LOGIN1 ".Manager", "Inhibit", &e, &r, INHIBIT_ARGS);
+    keep_inhibitor(rc >= 0 ? r : NULL,
+                   rc >= 0 ? NULL : e.message ? e.message : strerror(-rc));
     sd_bus_error_free(&e);
     sd_bus_message_unref(r);
+}
+
+static int inhibit_answer(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    L.inhibit_pending = false;
+    const sd_bus_error *err = sd_bus_message_get_error(m);
+    if (err)
+        keep_inhibitor(NULL, err->message ? err->message : err->name);
+    else if (L.sleep_fd < 0)
+        keep_inhibitor(m, NULL);
+    return 0;
+}
+
+/* After waking: logind can be slow right then, and waiting for it would
+ * freeze the WM, so the answer comes through the loop. */
+static void take_sleep_inhibitor_async(void)
+{
+    if (!L.sys.bus || L.sleep_fd >= 0 || L.inhibit_pending)
+        return;
+    int rc = sd_bus_call_method_async(L.sys.bus, NULL, LOGIN1, "/org/freedesktop/login1",
+                                      LOGIN1 ".Manager", "Inhibit", inhibit_answer, NULL,
+                                      INHIBIT_ARGS);
+    if (rc < 0)
+        keep_inhibitor(NULL, strerror(-rc));
+    else
+        L.inhibit_pending = true;
 }
 
 static bool start_lock(const char *why, int sleep_fd);
@@ -155,6 +209,7 @@ static int on_prepare_for_sleep(sd_bus_message *m, void *ud, sd_bus_error *e)
     int going;
     if (sd_bus_message_read(m, "b", &going) < 0)
         return 0;
+    L.sleeping = going;
     if (going) {
         /* Lock first; xsecurelock releases the inhibitor once it is up. */
         if (!L.pid) {
@@ -165,7 +220,7 @@ static int on_prepare_for_sleep(sd_bus_message *m, void *ud, sd_bus_error *e)
         L.sleep_fd = -1;
         log_info("lock: going to sleep");
     } else {
-        take_sleep_inhibitor();
+        take_sleep_inhibitor_async();
         /* Awake: show the password prompt straight away. */
         if (L.pid)
             kill(L.pid, SIGUSR2);
@@ -241,10 +296,15 @@ static int ss_inhibit(sd_bus_message *m, void *ud, sd_bus_error *e)
     return sd_bus_reply_method_return(m, "u", cookie);
 }
 
+static void idle_arm(void);
+
 static void drop_inhibit(int i)
 {
     log_info("lock: %s no longer keeps the screen awake", L.inhibit[i].app);
     L.inhibit[i] = L.inhibit[--L.ninhibit];
+    /* The idle timer stops while something inhibits. */
+    if (!L.ninhibit)
+        idle_arm();
 }
 
 static int ss_uninhibit(sd_bus_message *m, void *ud, sd_bus_error *e)
@@ -347,15 +407,119 @@ static bool helper_path(const char *name, char *out, size_t len)
     return false;
 }
 
+/* ---------- pausing while nothing can be seen ---------- */
+
+static bool display_is_off(void)
+{
+#ifdef HAVE_XCB_DPMS
+    if (!L.display)
+        return false;
+    xcb_dpms_info_reply_t *r = xcb_dpms_info_reply(wm.conn, xcb_dpms_info(wm.conn), NULL);
+    if (!r)
+        return false;
+    /* With DPMS disabled the display stays on whatever the level says. */
+    bool off = r->state && r->power_level != XCB_DPMS_DPMS_MODE_ON;
+    free(r);
+    return off;
+#else
+    return false;
+#endif
+}
+
+static void display_arm(void)
+{
+    if (!L.display)
+        return;
+    /* While locked nothing needs watching: unlocking resumes, and asks
+     * about the display then. */
+    if (L.pid)
+        loop_timer_arm(L.display, 0, 0);
+    else if (L.display_off)
+        loop_timer_arm(L.display, DISPLAY_OFF_POLL_MS, DISPLAY_OFF_POLL_MS);
+    else
+        loop_timer_arm(L.display, DISPLAY_ON_POLL_MS, DISPLAY_ON_POLL_MS);
+}
+
+/* Locked, or the display is off: the bar, the clock and the window
+ * readings would be drawn for nobody. */
+static void update_pause(void)
+{
+    bool p = L.pid != 0 || L.display_off;
+    if (p != L.paused) {
+        L.paused = p;
+        log_debug("lock: %s", !p ? "on screen again: sampling and drawing"
+                             : L.pid ? "locked: sampling and drawing paused"
+                                     : "display off: sampling and drawing paused");
+        wm_set_paused(p);
+    }
+    display_arm();
+}
+
+#ifdef HAVE_XCB_DPMS
+static void display_cb(void *data)
+{
+    bool off = display_is_off();
+    if (off == L.display_off)
+        return;
+    L.display_off = off;
+    update_pause();
+}
+#endif
+
+/* ---------- watching xsecurelock ---------- */
+
+static void stop_watch(void)
+{
+    if (L.pidfd >= 0) {
+        loop_remove_fd(wm.loop, L.pidfd);
+        close(L.pidfd);
+        L.pidfd = -1;
+    }
+    if (L.watch)
+        loop_timer_arm(L.watch, 0, 0);
+}
+
+static void unlocked(void)
+{
+    log_info("lock: unlocked (locked for %ld s)", (long)time(NULL) - L.since);
+    L.pid = 0;
+    stop_watch();
+    set_locked_hint(false);
+    L.display_off = display_is_off();
+    update_pause();
+    idle_arm();
+}
+
+/* The pidfd turns readable when xsecurelock exits, whoever reaps it. */
+static void pidfd_cb(void *data, int fd, short revents)
+{
+    if (L.pid)
+        unlocked();
+}
+
+/* Old kernels: look now and then. A recycled pid would keep this
+ * "locked"; the pidfd can't be fooled that way. */
 static void watch_cb(void *data)
 {
-    if (L.pid && kill(L.pid, 0) < 0 && errno == ESRCH) {
-        log_info("lock: unlocked (locked for %ld s)", (long)time(NULL) - L.since);
-        L.pid = 0;
-        set_locked_hint(false);
-        loop_timer_arm(L.watch, 0, 0);
-        comp_schedule();
-    }
+    if (L.pid && kill(L.pid, 0) < 0 && errno == ESRCH)
+        unlocked();
+}
+
+static void start_watch(pid_t pid)
+{
+#ifdef SYS_pidfd_open
+    /* Not reaped yet: SIGCHLD is only handled once we're back in the loop. */
+    L.pidfd = (int)syscall(SYS_pidfd_open, pid, 0);
+    if (L.pidfd >= 0 && loop_add_fd(wm.loop, L.pidfd, POLLIN, pidfd_cb, NULL) == 0)
+        return;
+    if (L.pidfd >= 0)
+        close(L.pidfd);
+    L.pidfd = -1;
+#endif
+    if (!L.watch)
+        L.watch = loop_timer_create(wm.loop, watch_cb, NULL);
+    if (L.watch)
+        loop_timer_arm(L.watch, WATCH_POLL_MS, WATCH_POLL_MS);
 }
 
 static bool start_lock(const char *why, int sleep_fd)
@@ -410,11 +574,11 @@ static bool start_lock(const char *why, int sleep_fd)
     L.pid = pid;
     L.reason = why;
     set_locked_hint(true);
-    if (!L.watch)
-        L.watch = loop_timer_create(wm.loop, watch_cb, NULL);
-    if (L.watch)
-        loop_timer_arm(L.watch, 500, 500);
-    log_info("lock: locked (%s) [%d]", why, (int)pid);
+    start_watch(pid);
+    log_info("lock: locked (%s) [%d]%s", why, (int)pid, L.pidfd < 0 ? " (polling)" : "");
+    update_pause();
+    if (L.idle)
+        loop_timer_arm(L.idle, 0, 0);
     return true;
 }
 
@@ -436,11 +600,6 @@ bool lock_active(void)
 
 /* ---------- idle ---------- */
 
-static bool fullscreen_focused(void)
-{
-    return wm.focus && wm.focus->fullscreen && wm.focus->visible;
-}
-
 static int64_t idle_ms(void)
 {
 #ifdef HAVE_XCB_SCREENSAVER
@@ -461,14 +620,52 @@ static int64_t idle_ms(void)
 #endif
 }
 
+/* One shot, when `lock idle` minutes without input would be up. Not
+ * armed with idle locking off, while locked or while an app inhibits. */
+static void idle_arm(void)
+{
+    L.idle_min = wm.config ? wm.config->lock_idle_min : 0;
+    if (!L.idle)
+        return;
+    if (!L.idle_min || L.pid || L.ninhibit) {
+        loop_timer_arm(L.idle, 0, 0);
+        return;
+    }
+    int64_t ms = idle_ms();
+    int64_t left = ms < 0 ? IDLE_RECHECK_MS : (int64_t)L.idle_min * 60000 - ms;
+    loop_timer_arm(L.idle, left > 0 ? (uint64_t)left : 1, 0);
+}
+
+#ifdef HAVE_XCB_SCREENSAVER
+static bool fullscreen_focused(void)
+{
+    return wm.focus && wm.focus->fullscreen && wm.focus->visible;
+}
+
 static void idle_cb(void *data)
 {
-    int min = wm.config ? wm.config->lock_idle_min : 0;
-    if (!min || L.pid || L.ninhibit || fullscreen_focused())
+    if (!L.idle_min || L.pid || L.ninhibit)
         return;
+    if (fullscreen_focused()) {
+        /* No event says when it stops being focused or fullscreen. */
+        loop_timer_arm(L.idle, IDLE_RECHECK_MS, 0);
+        return;
+    }
     int64_t ms = idle_ms();
-    if (ms >= (int64_t)min * 60000)
+    if (ms >= (int64_t)L.idle_min * 60000)
         start_lock("idle", -1);
+    else
+        idle_arm();
+}
+#endif
+
+static void lock_prepare(void *data)
+{
+    busl_dispatch(&L.sys);
+    busl_dispatch(&L.ses);
+    /* A reload changed `lock idle`. */
+    if (L.idle && wm.config && wm.config->lock_idle_min != L.idle_min)
+        idle_arm();
 }
 
 /* ---------- setup ---------- */
@@ -479,27 +676,41 @@ void lock_init(void)
     screensaver_init();
     static bool prepare_added;
     if (!prepare_added)
-        loop_add_prepare(wm.loop, buses_prepare, NULL);
+        loop_add_prepare(wm.loop, lock_prepare, NULL);
     prepare_added = true;
+#ifdef HAVE_XCB_SCREENSAVER
     L.idle = loop_timer_create(wm.loop, idle_cb, NULL);
-    if (L.idle)
-        loop_timer_arm(L.idle, 10000, 10000);
-#ifndef HAVE_XCB_SCREENSAVER
+    idle_arm();
+#else
     log_info("lock: built without the X screensaver extension; no idle locking");
+#endif
+#ifdef HAVE_XCB_DPMS
+    const xcb_query_extension_reply_t *dpms = xcb_get_extension_data(wm.conn, &xcb_dpms_id);
+    if (dpms && dpms->present) {
+        L.display = loop_timer_create(wm.loop, display_cb, NULL);
+        L.display_off = display_is_off();
+        update_pause();
+    }
 #endif
 }
 
 void lock_fini(void)
 {
     /* A running lock stays: it must outlive deckwm. */
+    if (L.pidfd >= 0) {
+        loop_remove_fd(wm.loop, L.pidfd);
+        close(L.pidfd);
+    }
     loop_timer_destroy(L.watch);
     loop_timer_destroy(L.idle);
+    loop_timer_destroy(L.display);
     busl_close(&L.sys);
     busl_close(&L.ses);
     if (L.sleep_fd >= 0)
         close(L.sleep_fd);
     memset(&L, 0, sizeof L);
     L.sleep_fd = -1;
+    L.pidfd = -1;
 }
 
 void lock_checks(struct check *ses, struct check *lk, const char *sep)
@@ -563,10 +774,19 @@ void lock_dump(struct json_writer *w)
     jw_key(w, "locked"); jw_bool(w, L.pid != 0);
     jw_key(w, "pid"); jw_int(w, L.pid);
     jw_key(w, "reason"); jw_str(w, L.pid ? L.reason : NULL);
+    /* How the end of the lock is noticed: "pidfd", "poll" (old kernels). */
+    jw_key(w, "watch"); jw_str(w, !L.pid ? NULL : L.pidfd >= 0 ? "pidfd" : "poll");
     jw_key(w, "idle_ms"); jw_int(w, idle_ms());
+    jw_key(w, "idle_timer"); jw_bool(w, L.idle && loop_timer_armed(L.idle));
+    /* Sampling and drawing stop while locked or with the display off. */
+    jw_key(w, "paused"); jw_bool(w, L.paused);
+    jw_key(w, "display_off"); jw_bool(w, L.display_off);
+    jw_key(w, "dpms"); jw_bool(w, L.display != NULL);
+    jw_key(w, "sampling"); jw_bool(w, wm.status_timer && loop_timer_armed(wm.status_timer));
     jw_key(w, "logind"); jw_bool(w, L.sys.bus != NULL);
     jw_key(w, "session"); jw_str(w, L.session[0] ? L.session : NULL);
     jw_key(w, "sleep_inhibitor"); jw_bool(w, L.sleep_fd >= 0);
+    jw_key(w, "inhibitor_pending"); jw_bool(w, L.inhibit_pending);
     jw_key(w, "screensaver_service"); jw_bool(w, L.ss_owned);
     jw_key(w, "inhibitors");
     jw_arr_begin(w);

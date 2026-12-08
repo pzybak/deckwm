@@ -36,6 +36,10 @@ void comp_schedule_from(const char *who);
 void comp_damage_from(const char *who, int x, int y, int w, int h);
 #define comp_damage(x, y, w, h) comp_damage_from(__FILE__, x, y, w, h)
 
+/* Nothing can be seen (the screen is locked or the display is off): stop
+ * drawing. Changes still pile up; resuming redraws the whole screen. */
+void comp_set_paused(bool paused);
+
 /* Our own windows the compositor must never draw (e.g. the overlay). */
 bool comp_is_own_window(xcb_window_t win);
 

@@ -750,6 +750,31 @@ static void sample_stats(void *data)
         comp_schedule();
 }
 
+void wm_set_paused(bool paused)
+{
+    if (paused) {
+        /* Nobody sees the bar or the window readings: stop sampling. */
+        if (wm.stats_timer)
+            loop_timer_arm(wm.stats_timer, 0, 0);
+        if (wm.status_timer)
+            loop_timer_arm(wm.status_timer, 0, 0);
+        if (wm.clock_timer)
+            loop_timer_arm(wm.clock_timer, 0, 0);
+        comp_set_paused(true);
+        return;
+    }
+    /* Back on screen: the same timers as at start, one fresh status
+     * sample now, then everything drawn again. */
+    comp_set_paused(false);
+    if (wm.stats_timer)
+        loop_timer_arm(wm.stats_timer, 500, 2000);
+    if (wm.status_timer)
+        loop_timer_arm(wm.status_timer, 2000, 2000);
+    if (wm.clock_timer)
+        loop_timer_arm(wm.clock_timer, 1000 - (uint64_t)(loop_now_ms() % 1000), 1000);
+    sample_status(NULL);
+}
+
 /* Floating windows keep their place relative to the output when a node
  * moves to a different one. */
 static void move_floating_with(struct node *n, struct output *o)
