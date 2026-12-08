@@ -150,6 +150,20 @@ if [ "$have_pulse" = 1 ]; then
         $DECKWM_MSG -q volume down
         sleep 0.05
     done
+    # Changes deckwm doesn't show (the output's monitor source) don't
+    # reach the WM; each update that does is logged ("volume: 45%").
+    sleep 0.5
+    updates() { grep -c 'volume: [0-9]' "$DECKWM_TEST_TMP/deckwm.log"; }
+    n0=$(updates)
+    "$DECKWM_PULSE_TEST" monitor-mute 1 || fail "cannot mute the monitor source"
+    "$DECKWM_PULSE_TEST" monitor-mute 0 || fail "cannot unmute the monitor source"
+    sleep 0.5
+    expect_eq "$(updates)" "$n0" "volume updates for the monitor source"
+    cmd volume mute
+    wait_until sh -c "[ \$(grep -c 'volume: [0-9]' '$DECKWM_TEST_TMP/deckwm.log') -gt $n0 ]" ||
+        fail "muting was not passed on"
+    cmd volume mute
+    wait_until sh -c "[ \"\$($DECKWM_MSG -f volume.muted get_status)\" = false ]" || fail "unmute"
 fi
 
 # Readout at the top when configured; bad arguments are refused.
