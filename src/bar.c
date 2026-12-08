@@ -483,3 +483,106 @@ void bar_build(struct deco *d, const struct theme *t, const struct bar_metrics *
 #undef CENTER
 #undef RULE
 }
+
+/* ---------- what changed ---------- */
+static bool op_same(const struct deco *a, const struct deco_op *x, const struct deco *b,
+                    const struct deco_op *y)
+{
+    if (x->type != y->type || x->color != y->color || x->r.x != y->r.x || x->r.y != y->r.y ||
+        x->r.w != y->r.w || x->r.h != y->r.h)
+        return false;
+    if (x->type == DOP_TRI)
+        return !memcmp(x->pts, y->pts, sizeof x->pts);
+    if (x->type == DOP_TEXT)
+        return !strcmp(deco_text(a, x), deco_text(b, y));
+    return true;
+}
+/* The span an operation covers along the bar: x for a top or bottom bar,
+ * y for a side bar. */
+static void op_span(const struct deco *d, const struct deco_op *op, const struct bar_metrics *m,
+                    bool vert, deco_measure_fn measure, void *mctx, int *lo, int *hi)
+{
+    switch (op->type) {
+    case DOP_RECT:
+        *lo = vert ? op->r.y : op->r.x;
+        *hi = *lo + (vert ? op->r.h : op->r.w);
+        return;
+    case DOP_TRI:
+        *lo = *hi = op->pts[vert ? 1 : 0];
+        for (int i = vert ? 1 : 0; i < 6; i += 2) {
+            if (op->pts[i] < *lo) *lo = op->pts[i];
+            if (op->pts[i] > *hi) *hi = op->pts[i];
+        }
+        return;
+    case DOP_TEXT:
+        if (vert) {
+            /* r.y is the baseline. */
+            *lo = op->r.y - m->ascent;
+            *hi = *lo + m->line;
+        } else {
+            int w = measure(mctx, deco_text(d, op));
+            *lo = op->r.x;
+            *hi = op->r.x + (w < op->r.w ? w : op->r.w);
+        }
+        return;
+    }
+}
+bool bar_changed_area(const struct deco *old, const struct deco *cur, const struct bar_metrics *m,
+                      enum bar_side side, struct rect r, deco_measure_fn measure, void *mctx,
+                      struct rect *out)
+{
+    bool vert = vertical(side);
+    int lo = 0, hi = 0;
+    bool any = false;
+    size_t n = old->n > cur->n ? old->n : cur->n;
+    for (size_t i = 0; i < n; i++) {
+        const struct deco_op *a = i < old->n ? &old->ops[i] : NULL;
+        const struct deco_op *b = i < cur->n ? &cur->ops[i] : NULL;
+        if (a && b && op_same(old, a, cur, b))
+            continue;
+        /* Both the old drawing and the new one must be repainted. */
+        for (int k = 0; k < 2; k++) {
+            const struct deco *d = k ? cur : old;
+            const struct deco_op *op = k ? b : a;
+            if (!op)
+                continue;
+            int l = 0, h = 0;
+            op_span(d, op, m, vert, measure, mctx, &l, &h);
+            if (!any || l < lo) lo = l;
+            if (!any || h > hi) hi = h;
+            any = true;
+        }
+    }
+    if (!any)
+        return false;
+    lo -= m->pad;
+    hi += m->pad;
+    int start = vert ? r.y : r.x, end = start + (vert ? r.h : r.w);
+    if (lo < start) lo = start;
+    if (hi > end) hi = end;
+    if (hi <= lo) {
+        /* Something changed but nothing drawn moved: repaint it all. */
+        lo = start;
+        hi = end;
+    }
+    *out = vert ? (struct rect){ r.x, lo, r.w, hi - lo } : (struct rect){ lo, r.y, hi - lo, r.h };
+    return true;
+}
+void bar_status_text(const struct status *st, char *out, size_t len)
+{
+    struct bar_input in = { .st = st };
+    char label[96], value[96];
+    size_t at = 0;
+    if (!len)
+        return;
+    *out = '\0';
+    for (int f = BF_CPU; f <= BF_BRIGHTNESS && at < len; f++) {
+        bool alert = bar_field_text((enum bar_field)f, &in, label, sizeof label, value, sizeof value);
+        int n = snprintf(out + at, len - at, "%s\x1f%s\x1f%d\x1e", label, value, alert);
+        if (n < 0)
+            break;
+        at += (size_t)n;
+    }
+    if (at < len)
+        snprintf(out + at, len - at, "%d", bar_wifi_level(st));
+}
