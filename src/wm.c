@@ -857,9 +857,11 @@ void wm_set_paused(bool paused)
         loop_timer_arm(wm.stats_timer, 500, 2000);
     if (wm.status_timer)
         loop_timer_arm(wm.status_timer, 2000, 2000);
-    if (wm.clock_timer)
-        loop_timer_arm(wm.clock_timer, 1000 - (uint64_t)(loop_now_ms() % 1000), 1000);
+    /* The clock is a wall-clock timer on the next second or minute. */
+    clock_arm();
     sample_status(NULL);
+    /* The clock text is from before the pause. */
+    wm_bars_changed();
 }
 
 /* Floating windows keep their place relative to the output when a node
