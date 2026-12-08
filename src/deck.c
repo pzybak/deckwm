@@ -63,7 +63,14 @@ static struct {
     char **path_bins;
     size_t npath_bins;
     char path_sig[64];
+    /* Frees the two lists above once the console has been closed a while. */
+    struct loop_timer *idle;
 } d;
+
+/* The app and $PATH lists are a few thousand small allocations. Nobody
+ * needs them while the console is closed, and rebuilding them on the next
+ * open is one directory scan, so they go after a minute of disuse. */
+#define LISTS_IDLE_MS 60000
 
 /* ---------- files: history, apps, $PATH ---------- */
 
@@ -244,6 +251,44 @@ static void path_refresh(void)
     }
     d.npath_bins = w;
     snprintf(d.path_sig, sizeof d.path_sig, "%s", sig);
+}
+
+static void lists_free(void)
+{
+    app_list_free(&d.apps);
+    d.apps_sig[0] = '\0';
+    for (size_t i = 0; i < d.npath_bins; i++)
+        free(d.path_bins[i]);
+    free(d.path_bins);
+    d.path_bins = NULL;
+    d.npath_bins = 0;
+    d.path_sig[0] = '\0';
+}
+
+static void lists_idle_cb(void *data)
+{
+    if (d.open)
+        return;
+    log_debug("console: closed a while, freeing %zu applications and %zu $PATH programs",
+              d.apps.n, d.npath_bins);
+    lists_free();
+}
+
+/* Start (or restart) the countdown after a close. Tests set
+ * DECKWM_TEST_CONSOLE_IDLE_MS so they need not wait a minute. */
+static void lists_idle_arm(void)
+{
+    if (!d.apps.v && !d.path_bins)
+        return;
+    if (!d.idle)
+        d.idle = loop_timer_create(wm.loop, lists_idle_cb, NULL);
+    if (!d.idle)
+        return;
+    uint64_t ms = LISTS_IDLE_MS;
+    const char *t = getenv("DECKWM_TEST_CONSOLE_IDLE_MS");
+    if (t && atoi(t) > 0)
+        ms = (uint64_t)atoi(t);
+    loop_timer_arm(d.idle, ms, 0);
 }
 
 /* ---------- items ---------- */
@@ -777,6 +822,8 @@ static bool open_common(const char *initial, const char **err)
     }
     d.out = wm.focus_out;
     d.open = true;
+    if (d.idle)
+        loop_timer_arm(d.idle, 0, 0);
     cline_set(&d.line, initial);
     set_error(NULL);
     history_load();
@@ -902,6 +949,7 @@ void deck_close(void)
     free_lines();
     set_error(NULL);
     d.out = NULL;
+    lists_idle_arm();
     comp_schedule();
 }
 
@@ -916,10 +964,8 @@ void deck_fini(void)
     citem_list_free(&d.items);
     deco_free(&d.ops);
     chist_free(&d.hist);
-    app_list_free(&d.apps);
-    for (size_t i = 0; i < d.npath_bins; i++)
-        free(d.path_bins[i]);
-    free(d.path_bins);
+    lists_free();
+    loop_timer_destroy(d.idle);
     memset(&d, 0, sizeof d);
 }
 
@@ -1283,6 +1329,8 @@ void deck_dump(struct json_writer *w)
     static const char *const modes[] = { "apps", "command", "shell", "dmenu" };
     jw_obj_begin(w);
     jw_key(w, "open"); jw_bool(w, d.open);
+    /* Apps and $PATH programs held in memory (0 once freed while closed). */
+    jw_key(w, "cached"); jw_int(w, (int64_t)(d.apps.n + d.npath_bins));
     if (d.open) {
         jw_key(w, "mode"); jw_str(w, modes[d.mode]);
         jw_key(w, "input"); jw_str(w, d.line.s);
