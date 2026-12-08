@@ -205,5 +205,71 @@ shown
 [ "$(o rect.y)" -lt $(( $(wa y) + 100 )) ] || fail "not at the top: $(o rect.y)"
 $DECKWM_MSG -q volume sideways && fail "volume accepted a bad argument"
 $DECKWM_MSG -q brightness up 500 && fail "brightness accepted a 500% step"
+expect_eq "$(o brightness_via)" brightnessctl "no logind: brightnessctl"
+stop_wm
+
+# --- With a logind session: Session.SetBrightness, no brightnessctl
+# needed. A "system" bus with a fake logind that writes the fake sysroot.
+for b in ses sys; do
+    dbus-daemon --session --fork --print-address=3 --print-pid=4 \
+        3>"$DECKWM_TEST_TMP/$b.addr" 4>"$DECKWM_TEST_TMP/$b.pid"
+done
+export DBUS_SESSION_BUS_ADDRESS="$(cat "$DECKWM_TEST_TMP/ses.addr")"
+export DBUS_SYSTEM_BUS_ADDRESS="$(cat "$DECKWM_TEST_TMP/sys.addr")"
+mkfifo "$DECKWM_TEST_TMP/logind.in"
+"$DECKWM_FAKE_LOGIND" <"$DECKWM_TEST_TMP/logind.in" >"$DECKWM_TEST_TMP/logind.out" &
+LOGIND=$!
+exec 8>"$DECKWM_TEST_TMP/logind.in"
+cleanup() {
+    kill "$LOGIND" "$(cat "$DECKWM_TEST_TMP/ses.pid")" "$(cat "$DECKWM_TEST_TMP/sys.pid")" 2>/dev/null
+}
+trap cleanup EXIT
+wait_until grep -q ready "$DECKWM_TEST_TMP/logind.out" || fail "fake logind did not start"
+mv "$BIN/brightnessctl" "$DECKWM_TEST_TMP/brightnessctl"
+: >"$DECKWM_TEST_TMP/brightnessctl.args"
+printf '400\n' >"$BL/intel_backlight/brightness"
+printf 'effects no\nosd timeout 600\n' >"$DECKWM_TEST_TMP/cfg"
+start_wm -c "$DECKWM_TEST_TMP/cfg"
+sleep 0.3
+expect_eq "$(o brightness_via)" logind "logind sets the brightness"
+cmd brightness up
+wait_until grep -q "brightness backlight intel_backlight 450" "$DECKWM_TEST_TMP/logind.out" ||
+    fail "SetBrightness not called: $(cat "$DECKWM_TEST_TMP/logind.out")"
+wait_until sh -c "[ \"\$($DECKWM_MSG -f osd.value get_diag)\" = 45% ]" ||
+    fail "logind: readout not updated to 45%: $(o value)"
+# Two presses before logind answers still make two steps.
+$DECKWM_MSG -q brightness up
+$DECKWM_MSG -q brightness up
+wait_until grep -q "brightness backlight intel_backlight 550" "$DECKWM_TEST_TMP/logind.out" ||
+    fail "two presses: $(tail -n 3 "$DECKWM_TEST_TMP/logind.out")"
+wait_until sh -c "[ \"\$(cat '$BL/intel_backlight/brightness')\" = 550 ]" || fail "not at 550"
+# Never fully dark: the floor is 1, as brightnessctl -n1 kept it.
+printf '20\n' >"$BL/intel_backlight/brightness"
+sleep 0.2
+cmd brightness down 10
+wait_until grep -q "brightness backlight intel_backlight 1$" "$DECKWM_TEST_TMP/logind.out" ||
+    fail "floor: $(tail -n 1 "$DECKWM_TEST_TMP/logind.out")"
+cmd brightness up 10
+wait_until grep -q "brightness backlight intel_backlight 101$" "$DECKWM_TEST_TMP/logind.out" ||
+    fail "up from the floor: $(tail -n 1 "$DECKWM_TEST_TMP/logind.out")"
+[ -s "$DECKWM_TEST_TMP/brightnessctl.args" ] && fail "brightnessctl ran with logind there"
+# Neither logind nor brightnessctl: said so, not a silent no-op.
+echo deny >&8
+sleep 0.1
+cmd brightness up
+wait_until grep -q "brightness denied" "$DECKWM_TEST_TMP/logind.out" || fail "deny not seen"
+wait_for_log "logind won't set the brightness" || fail "refusal not logged"
+$DECKWM_MSG -q brightness up 2>/dev/null && fail "brightness up worked with nothing to do it"
+# logind refused: brightnessctl from then on; the refusal is logged once.
+mv "$DECKWM_TEST_TMP/brightnessctl" "$BIN/brightnessctl"
+expect_eq "$(o brightness_via)" brightnessctl "fallback after logind refused"
+cmd brightness up
+wait_until grep -q -- "-q -d intel_backlight -n1 set 5%+" "$DECKWM_TEST_TMP/brightnessctl.args" ||
+    fail "fallback: brightnessctl not run"
+expect_eq "$(grep -c "logind won't set the brightness" "$DECKWM_TEST_TMP/deckwm.log")" 1 \
+    "refusal logged once"
+expect_eq "$(grep -c "brightness denied" "$DECKWM_TEST_TMP/logind.out")" 1 \
+    "logind not asked again"
 stop_wm
 exec 7>&-
+exec 8>&-

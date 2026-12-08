@@ -7,6 +7,7 @@
 #include "gridmap.h"
 #include "json.h"
 #include "keys.h"
+#include "laptop.h"
 #include "lock.h"
 #include "log.h"
 #include "loop.h"
@@ -42,6 +43,7 @@ static struct {
     bool sticky;                /* something failed: stays until a key or click */
     bool grabbed;               /* we hold the keyboard and pointer */
     bool have_brightnessctl, have_rfkill, have_xrandr;
+    bool brightness_logind;     /* logind sets the brightness: no brightnessctl needed */
     struct loop_timer *timer;
     struct check checks[MAX_CHECKS];
     size_t n;
@@ -164,6 +166,8 @@ static bool first_login_since_boot(void)
 
 static void cache_tools(void)
 {
+    const char *via = laptop_brightness_via();
+    B.brightness_logind = via && !strcmp(via, "logind");
     B.have_brightnessctl = desktop_in_path("brightnessctl");
     B.have_rfkill = desktop_in_path("rfkill");
     B.have_xrandr = desktop_in_path("xrandr");
@@ -297,11 +301,12 @@ static void check_tools(void)
     char missing[128] = "";
     const char *what[3] = { NULL };
     int n = 0;
-    if (!B.have_brightnessctl) what[n++] = "brightnessctl";
+    if (!B.have_brightnessctl && !B.brightness_logind) what[n++] = "brightnessctl";
     if (!B.have_rfkill) what[n++] = "rfkill";
     if (!B.have_xrandr) what[n++] = "xrandr";
     if (!n) {
-        ADD(CHECK_OK, "tools", "brightnessctl  rfkill  xrandr");
+        ADD(CHECK_OK, "tools", "%s  rfkill  xrandr",
+            B.brightness_logind ? "brightness via logind" : "brightnessctl");
         return;
     }
     for (int i = 0; i < n; i++)

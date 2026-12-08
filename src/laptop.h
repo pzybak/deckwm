@@ -1,8 +1,8 @@
 /* Laptop keys: volume, mic, brightness, Wi-Fi radio and the display
  * key, each with an on-screen readout of what the system reports
  * afterwards. Volume goes through the sound server connection
- * (volume.c), brightness through brightnessctl, the radio through
- * rfkill, display layouts through xrandr.
+ * (volume.c), brightness through logind (brightnessctl without it), the
+ * radio through rfkill, display layouts through xrandr.
  */
 #ifndef DECKWM_LAPTOP_H
 #define DECKWM_LAPTOP_H
@@ -21,6 +21,8 @@ void laptop_fini(void);
 /* Commands. False with *err (static) when it can't be done at all. */
 bool laptop_volume(const char *what, int step, const char **err);   /* up down mute mic-mute */
 bool laptop_brightness(int delta, const char **err);
+/* What sets the brightness: "logind", "brightnessctl" or NULL (nothing). */
+const char *laptop_brightness_via(void);
 bool laptop_wifi_toggle(const char **err);
 bool laptop_display(const char **err);
 /* Show a readout without changing anything (volume mic brightness wifi). */

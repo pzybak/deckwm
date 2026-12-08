@@ -27,7 +27,7 @@ depends=(
 )
 makedepends=('git' 'meson')
 optdepends=(
-  'brightnessctl: brightness keys'
+  'brightnessctl: brightness keys on systems without logind'
   'xorg-xrandr: layouts for the display key'
   'kitty: a terminal (or alacritty, wezterm, foot, st, urxvt, xterm)'
 )

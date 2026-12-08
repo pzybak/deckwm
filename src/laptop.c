@@ -5,6 +5,7 @@
 #include "desktop.h"
 #include "json.h"
 #include "log.h"
+#include "lock.h"
 #include "loop.h"
 #include "osd.h"
 #include "spawn.h"
@@ -16,9 +17,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <systemd/sd-bus.h>
 #include <unistd.h>
 #include <xcb/randr.h>
 
@@ -44,6 +47,9 @@ static struct {
     /* Backlight. */
     char bl_dev[64];
     int bl_pct;
+    long bl_target;             /* last value asked of logind */
+    int bl_pending;             /* SetBrightness calls not answered yet */
+    bool bl_logind_failed;      /* logind refused: brightnessctl from now on */
     /* Wi-Fi radios from /dev/rfkill. */
     int rfkill_fd;
     struct { uint32_t idx; bool soft, hard; } radio[MAX_RADIOS];
@@ -419,6 +425,94 @@ bool laptop_volume(const char *what, int step, const char **err)
     return true;
 }
 
+/* Without logind (or when it refuses): brightnessctl, the same step.
+ * -n1: never all the way to black. */
+static bool brightnessctl(int delta)
+{
+    if (!desktop_in_path("brightnessctl"))
+        return false;
+    char amount[16];
+    snprintf(amount, sizeof amount, "%d%%%c", delta < 0 ? -delta : delta, delta < 0 ? '-' : '+');
+    char *argv[] = { "brightnessctl", "-q", "-d", L.bl_dev, "-n1", "set", amount, NULL };
+    spawn_argv(argv);
+    return true;
+}
+
+/* The raw value brightnessctl would set for `-n1 set N%+|N%-`: a step of
+ * N% of the maximum, rounded, at least one unit, kept within 1..max so
+ * the panel never goes fully dark. */
+static long brightness_target(long cur, long max, int delta)
+{
+    long step = ((long)(delta < 0 ? -delta : delta) * max + 50) / 100;
+    if (delta && !step)
+        step = 1;
+    long v = delta < 0 ? cur - step : cur + step;
+    return v < 1 ? 1 : v > max ? max : v;
+}
+
+static int brightness_answer(sd_bus_message *m, void *ud, sd_bus_error *e)
+{
+    if (L.bl_pending)
+        L.bl_pending--;
+    const sd_bus_error *err = sd_bus_message_get_error(m);
+    if (!err)
+        return 0;
+    /* Usually polkit: not the active local session. Say it once and use
+     * brightnessctl from now on, starting with this step. */
+    if (!L.bl_logind_failed)
+        log_warn("laptop: logind won't set the brightness (%s); using brightnessctl",
+                 err->message ? err->message : err->name);
+    L.bl_logind_failed = true;
+    L.bl_pending = 0;
+    if (!brightnessctl((int)(intptr_t)ud))
+        log_warn("laptop: brightnessctl is not installed either; brightness unchanged");
+    return 0;
+}
+
+/* Through logind's Session.SetBrightness, which needs no privileges for
+ * the active session. Asynchronous: the readout follows sysfs. */
+static bool brightness_logind(int delta)
+{
+    const char *session;
+    sd_bus *bus = L.bl_logind_failed ? NULL : lock_session_bus(&session);
+    char p[1024];
+    long cur, max;
+    if (!bus)
+        return false;
+    snprintf(p, sizeof p, "%s/sys/class/backlight/%s/brightness", L.root, L.bl_dev);
+    bool ok = read_int(p, &cur);
+    snprintf(p, sizeof p, "%s/sys/class/backlight/%s/max_brightness", L.root, L.bl_dev);
+    if (!read_int(p, &max) || !ok || max <= 0)
+        return false;
+    /* Presses faster than logind answers step from the last value asked
+     * for, not from what sysfs still shows. */
+    if (L.bl_pending)
+        cur = L.bl_target;
+    long v = brightness_target(cur, max, delta);
+    int rc = sd_bus_call_method_async(bus, NULL, "org.freedesktop.login1", session,
+                                      "org.freedesktop.login1.Session", "SetBrightness",
+                                      brightness_answer, (void *)(intptr_t)delta, "ssu",
+                                      "backlight", L.bl_dev, (uint32_t)v);
+    if (rc < 0) {
+        if (!L.bl_logind_failed)
+            log_warn("laptop: can't ask logind for the brightness (%s); using brightnessctl",
+                     strerror(-rc));
+        L.bl_logind_failed = true;
+        return false;
+    }
+    L.bl_target = v;
+    L.bl_pending++;
+    return true;
+}
+
+const char *laptop_brightness_via(void)
+{
+    const char *session;
+    if (!L.bl_logind_failed && lock_session_bus(&session))
+        return "logind";
+    return desktop_in_path("brightnessctl") ? "brightnessctl" : NULL;
+}
+
 bool laptop_brightness(int delta, const char **err)
 {
     if (!read_backlight()) {
@@ -426,15 +520,10 @@ bool laptop_brightness(int delta, const char **err)
         show(K_BRT);
         return false;
     }
-    if (!desktop_in_path("brightnessctl")) {
-        *err = "brightnessctl is not installed";
+    if (!brightness_logind(delta) && !brightnessctl(delta)) {
+        *err = "no logind session to set the brightness, and brightnessctl is not installed";
         return false;
     }
-    char amount[16];
-    snprintf(amount, sizeof amount, "%d%%%c", delta < 0 ? -delta : delta, delta < 0 ? '-' : '+');
-    /* -n1: never all the way to black. */
-    char *argv[] = { "brightnessctl", "-q", "-d", L.bl_dev, "-n1", "set", amount, NULL };
-    spawn_argv(argv);
     show(K_BRT);
     return true;
 }
@@ -676,6 +765,7 @@ void laptop_dump(struct json_writer *w)
         jw_obj_end(w);
     }
     jw_key(w, "backlight"); jw_str(w, L.bl_dev[0] ? L.bl_dev : NULL);
+    jw_key(w, "brightness_via"); jw_str(w, laptop_brightness_via());
     jw_key(w, "radios"); jw_int(w, L.nradio);
     jw_obj_end(w);
 }
