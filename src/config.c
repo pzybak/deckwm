@@ -540,6 +540,13 @@ static void parse_line(struct parse_ctx *p, const char *raw)
         free(line);
         return;
     }
+    /* A line made only of variables that expand to nothing has no words;
+     * treat it like a blank line. */
+    if (!w.n) {
+        words_free(&w);
+        free(line);
+        return;
+    }
     const char *d = w.v[0];
 
     if (!strcmp(d, "bindsym")) {
