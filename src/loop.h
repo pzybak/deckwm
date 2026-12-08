@@ -23,6 +23,8 @@ void loop_set_fd_events(struct loop *loop, int fd, short events);
 
 /* Prepare hooks run right before each poll() call, in registration order. */
 int loop_add_prepare(struct loop *loop, loop_prepare_cb cb, void *data);
+/* Not from inside a prepare hook. */
+void loop_remove_prepare(struct loop *loop, loop_prepare_cb cb, void *data);
 
 struct loop_timer *loop_timer_create(struct loop *loop, loop_timer_cb cb, void *data);
 /* Fire after `ms`, then every `interval_ms` (0 = one-shot). ms == 0 disarms. */
