@@ -234,20 +234,14 @@ if command -v xterm >/dev/null; then
     p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
     [ "$p1" -gt "$p0" ] || fail "no partial redraws while a window changes ($p0 -> $p1)"
     sleep 1.5   # the output has stopped
-    # The screen must match a whole redraw. A stats sample can land between
-    # the two captures, so a difference must survive three tries.
-    same() {
-        for try in 1 2 3; do
-            "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm"
-            cmd screenshot "$DECKWM_TEST_TMP/whole.ppm"
-            cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" && return 0
-            sleep 0.4
-        done
-        [ -n "${DECKWM_TEST_KEEP:-}" ] &&
-            cp "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" "$DECKWM_TEST_KEEP"
-        fail "$1: the screen differs from a whole redraw"
+    # poke_xterm: a new square in a terminal's text window, for one more
+    # partial frame when a comparison didn't count.
+    poke_xterm() {
+        t=$(xdotool search --class XTerm | tail -n 1)
+        c=$(xwininfo -children -id "$t" | awk '$1 ~ /^0x/ { print $1; exit }')
+        "$DECKWM_TESTCLIENT" --paint-pair "${c:-$t}" "${c:-$t}" 1
     }
-    same "partial redraws"
+    screen_matches_redraw "partial redraws" poke_xterm
     # Issue #9: changes far apart stay separate areas within one frame.
     # Two windows get a new square at the same moment, again and again; an
     # area left out would keep an old gray on screen.
@@ -257,8 +251,8 @@ if command -v xterm >/dev/null; then
     m0=$($DECKWM_MSG -f compositor.redraws.partial_multi get_diag)
     "$DECKWM_TESTCLIENT" --paint-pair "$pa_WIN" "$pb_WIN" 20 || fail "paint-pair failed"
     sleep 0.3
-    # The screen as partial frames left it (same() below heals the screen
-    # with its first whole redraw, so look before it). The last gray is
+    # The screen as partial frames left it (the comparison below repairs
+    # the screen with a whole redraw, so look before it). The last gray is
     # 0x20 + 19 * 37 % 0xc0 = 0x9f; window contents have no effects.
     "$DECKWM_TESTCLIENT" --grab-root "$shot"
     set -- $(win_geom "$pa_WIN") $(win_geom "$pb_WIN")
@@ -266,7 +260,8 @@ if command -v xterm >/dev/null; then
     expect_eq "$(pixel $(($5 + 30)) $(($6 + 30)))" 9f9f9f "second window's square"
     m1=$($DECKWM_MSG -f compositor.redraws.partial_multi get_diag)
     [ "$m1" -gt "$m0" ] || fail "far-apart changes not drawn as separate areas ($m0 -> $m1)"
-    same "separate areas"
+    screen_matches_redraw "separate areas" \
+        "$DECKWM_TESTCLIENT" --paint-pair "$pa_WIN" "$pb_WIN" 2
     kill "$pa_PID" "$pb_PID"
     sleep 0.3
     # Issue #1: the console (and map) over a changing window stay drawn
@@ -280,7 +275,7 @@ if command -v xterm >/dev/null; then
         sleep 2.5
         p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
         [ "$p1" -gt "$p0" ] || fail "no partial redraws under the $ov"
-        same "$ov open over a changing window"
+        screen_matches_redraw "$ov open over a changing window" poke_xterm
         xdotool key Escape
         sleep 0.3
     done
