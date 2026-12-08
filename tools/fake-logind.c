@@ -6,6 +6,8 @@
  *           delay inhibitor taken so far is closed (the lock is up)
  *   wake    emit PrepareForSleep(false)
  *   lock    emit Session.Lock
+ *   hold    don't answer Inhibit calls yet (a slow logind)
+ *   answer  answer the held Inhibit calls
  * Prints "inhibit WHAT MODE", "lockedhint 0|1" as deckwm calls in.
  */
 #include <errno.h>
@@ -23,6 +25,21 @@
 static int inhib[16];
 static int ninhib;
 static int waiting;
+static int hold;
+static sd_bus_message *held[8];
+static int nheld;
+
+static int reply_inhibit(sd_bus_message *m)
+{
+    int p[2];
+    if (pipe(p) < 0)
+        return -errno;
+    if (ninhib < 16)
+        inhib[ninhib++] = p[0];
+    int rc = sd_bus_reply_method_return(m, "h", p[1]);
+    close(p[1]);
+    return rc;
+}
 
 static int m_session(sd_bus_message *m, void *ud, sd_bus_error *e)
 {
@@ -35,16 +52,14 @@ static int m_inhibit(sd_bus_message *m, void *ud, sd_bus_error *e)
     int rc = sd_bus_message_read(m, "ssss", &what, &who, &why, &mode);
     if (rc < 0)
         return rc;
-    int p[2];
-    if (pipe(p) < 0)
-        return -errno;
-    if (ninhib < 16)
-        inhib[ninhib++] = p[0];
     printf("inhibit %s %s\n", what, mode);
     fflush(stdout);
-    rc = sd_bus_reply_method_return(m, "h", p[1]);
-    close(p[1]);
-    return rc;
+    if (hold && nheld < 8) {
+        /* Answered later, on "answer". */
+        held[nheld++] = sd_bus_message_ref(m);
+        return 1;
+    }
+    return reply_inhibit(m);
 }
 
 static int m_hint(sd_bus_message *m, void *ud, sd_bus_error *e)
@@ -131,6 +146,15 @@ int main(void)
                     sd_bus_emit_signal(bus, MGR, NAME ".Manager", "PrepareForSleep", "b", 0);
                 } else if (!strcmp(line, "lock")) {
                     sd_bus_emit_signal(bus, SESSION, NAME ".Session", "Lock", "");
+                } else if (!strcmp(line, "hold")) {
+                    hold = 1;
+                } else if (!strcmp(line, "answer")) {
+                    hold = 0;
+                    for (int i = 0; i < nheld; i++) {
+                        reply_inhibit(held[i]);
+                        sd_bus_message_unref(held[i]);
+                    }
+                    nheld = 0;
                 }
                 used -= (size_t)(nl + 1 - line);
                 memmove(line, nl + 1, used + 1);

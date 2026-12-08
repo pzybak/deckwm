@@ -45,6 +45,9 @@ notify_test = executable('deckwm-notify-test',
 fake_logind = executable('fake-logind',
   meson.project_source_root() / 'tools/fake-logind.c',
   dependencies : [libsystemd])
+pulse_test = executable('deckwm-pulse-test',
+  meson.project_source_root() / 'tools/pulse-test.c',
+  dependencies : [dependency('libpulse')])
 
 xvfb = find_program('Xvfb', required : false)
 if get_option('integration_tests') and xvfb.found()
@@ -54,6 +57,7 @@ if get_option('integration_tests') and xvfb.found()
     'DECKWM_MSG=' + deckwm_msg.full_path(),
     'DECKWM_NOTIFY=' + notify_test.full_path(),
     'DECKWM_FAKE_LOGIND=' + fake_logind.full_path(),
+    'DECKWM_PULSE_TEST=' + pulse_test.full_path(),
     lsan_env,
   ]
   # Screen sizes for tests that need something other than 1920x1080.
@@ -87,8 +91,8 @@ if get_option('integration_tests') and xvfb.found()
   foreach name : integ_tests
     test('integ_' + name, integ_runner,
       args : [deckwm.full_path(), meson.current_source_dir() / 'integ' / (name + '.sh')],
-      depends : [deckwm, deckwm_msg, testclient, notify_test, fake_logind, auth_deckwm,
-                 saver_deckwm, deckwm_setup],
+      depends : [deckwm, deckwm_msg, testclient, notify_test, fake_logind, pulse_test,
+                 auth_deckwm, saver_deckwm, deckwm_setup],
       env : integ_env + ['DECKWM_TEST_SIZE=' + integ_sizes.get(name, '1920x1080')],
       suite : 'integ',
       is_parallel : false,

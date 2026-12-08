@@ -8,9 +8,12 @@
 
 #include <poll.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/timerfd.h>
 #include <time.h>
+#include <unistd.h>
 
 static volatile sig_atomic_t stop;
 
@@ -36,6 +39,19 @@ int main(void)
     struct lock_view v = { .prompt = false, .status = status };
     long last_minute = -1;
     int xfd = xcb_get_file_descriptor(h.conn);
+    /* Wake at each minute boundary of the wall clock, not every second.
+     * An absolute CLOCK_REALTIME timer also fires right after a resume
+     * from sleep, and is cancelled when the clock is set. */
+    int tfd = timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK);
+    /* SIGTERM only gets through inside ppoll, so it can't slip in between
+     * checking `stop` and going to sleep. */
+    sigset_t block, wait_mask;
+    sigemptyset(&block);
+    sigaddset(&block, SIGTERM);
+    sigaddset(&block, SIGINT);
+    sigprocmask(SIG_BLOCK, &block, &wait_mask);
+    sigdelset(&wait_mask, SIGTERM);
+    sigdelset(&wait_mask, SIGINT);
     while (!stop) {
         long now = (long)time(NULL);
         bool expose = false;
@@ -60,9 +76,26 @@ int main(void)
             v.now = now;
             lh_draw(&h, &v);
         }
-        struct pollfd p = { xfd, POLLIN, 0 };
-        poll(&p, 1, 1000);
+        struct pollfd p[2] = { { xfd, POLLIN, 0 }, { tfd, POLLIN, 0 } };
+        struct timespec second = { 1, 0 }, *timeout = &second;
+        if (tfd >= 0) {
+            struct itimerspec next = { 0 };
+            next.it_value.tv_sec = (now / 60 + 1) * 60;
+            if (timerfd_settime(tfd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &next,
+                                NULL) == 0)
+                timeout = NULL;
+        }
+        /* Without the timer, look at the clock every second as before. */
+        ppoll(p, tfd >= 0 ? 2 : 1, timeout, &wait_mask);
+        if (tfd >= 0 && (p[1].revents & POLLIN)) {
+            /* Expired, or ECANCELED because the clock was set. */
+            uint64_t n;
+            if (read(tfd, &n, sizeof n) < 0)
+                last_minute = -1;
+        }
     }
+    if (tfd >= 0)
+        close(tfd);
     lh_fini(&h);
     return 0;
 }

@@ -60,6 +60,11 @@ expect_eq "$(l session)" /org/freedesktop/login1/session/test "our session"
 logind_said "inhibit sleep delay" || fail "no sleep delay inhibitor"
 expect_eq "$(l sleep_inhibitor)" true "holding the sleep inhibitor"
 expect_eq "$(l screensaver_service)" true "serving org.freedesktop.ScreenSaver"
+expect_eq "$(l idle_timer)" false "no idle timer with lock idle 0"
+expect_eq "$(l paused)" false "not paused before locking"
+expect_eq "$(l sampling)" true "status sampled before locking"
+frames() { $DECKWM_MSG -f compositor.frames get_diag; }
+resumes() { v=$($DECKWM_MSG -f compositor.redraws.by.resume get_diag 2>/dev/null) || v=0; echo "$v"; }
 
 # --- Lock with the key; the idle screen comes up first.
 xdotool key super+Escape
@@ -70,6 +75,17 @@ expect_eq "$(state failures)" 0 "fresh lock state"
 sleep 0.5
 "$DECKWM_TESTCLIENT" --grab-root "$shot" || fail "cannot grab the screen"
 expect_eq "$(pixel 2 2)" 010803 "idle screen background (phosphor)"
+
+# --- While locked nothing is sampled or drawn (the clock ticks every
+# second and the status every 2 s otherwise).
+expect_eq "$(l paused)" true "paused while locked"
+expect_eq "$(l sampling)" false "status timer stopped while locked"
+expect_eq "$($DECKWM_MSG -f compositor.paused get_diag)" true "compositor paused"
+expect_eq "$(l watch)" pidfd "xsecurelock watched through a pidfd"
+f0=$(frames)
+r0=$(resumes)
+sleep 2.5
+expect_eq "$(frames)" "$f0" "frames drawn while locked"
 
 # --- A key brings up the prompt; a wrong password counts and stays locked.
 xdotool key BackSpace
@@ -107,15 +123,33 @@ xdotool type --delay 30 letmein
 xdotool key Return
 unlocked || fail "right password did not unlock"
 logind_said "lockedhint 0" || fail "LockedHint not cleared"
+# Unlocked: sampling again, and the whole screen redrawn once.
+expect_eq "$(l paused)" false "not paused after unlocking"
+expect_eq "$(l sampling)" true "status sampled after unlocking"
+expect_eq "$($DECKWM_MSG -f compositor.paused get_diag)" false "compositor running again"
+wait_until sh -c "[ \"\$($DECKWM_MSG -f compositor.frames get_diag)\" -gt $f0 ]" ||
+    fail "nothing drawn after unlocking"
+[ "$(resumes)" -gt "$r0" ] || fail "no whole redraw after unlocking"
 
 # --- logind: sleep waits until the lock is up.
 echo sleep >&8
 logind_said released || fail "sleep inhibitor not released"
 locked || fail "not locked before sleep"
 expect_eq "$(l reason)" sleep "locked for sleep"
+expect_eq "$(l sleep_inhibitor)" false "inhibitor given up for sleep"
+# A slow logind right after waking must not freeze deckwm: the new
+# inhibitor is asked for without waiting.
+echo hold >&8
 echo wake >&8
-logind_said "inhibit sleep delay" || fail "no new inhibitor after waking"
+wait_until sh -c "[ \$(grep -c 'inhibit sleep delay' '$DECKWM_TEST_TMP/logind.out') -ge 2 ]" ||
+    fail "no new inhibitor after waking"
 dbg_is prompt 1 || fail "no prompt after waking"
+expect_eq "$(l inhibitor_pending)" true "waiting for logind's answer"
+expect_eq "$(l sleep_inhibitor)" false "no inhibitor before logind answers"
+echo answer >&8
+wait_until sh -c "[ \"\$($DECKWM_MSG -f lock.sleep_inhibitor get_diag)\" = true ]" ||
+    fail "inhibitor not kept once logind answered"
+expect_eq "$(l inhibitor_pending)" false "answer seen"
 xdotool type --delay 30 letmein
 xdotool key Return
 unlocked || fail "unlock after sleep"

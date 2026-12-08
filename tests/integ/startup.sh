@@ -230,3 +230,29 @@ sleep 0.3
 expect_eq "$(d boot.mode)" hidden "boot no"
 expect_eq "$(d boot.first_login)" true "still counted as the first login"
 stop_wm
+
+# --- A waiting slot's countdown repaints only the slot, not the whole
+# screen. (Effects on: partial redraws then work without buffer age.)
+cat >"$PROFILE" <<'EOF'
+app wait class appWait exec sleep 9
+node 1,1 h[ wait ]
+focus 1,1
+profile timeout 8
+EOF
+printf 'effects yes\nboot no\n' >"$CONF"
+start_wm -c "$CONF"
+wait_for_log "profile: starting 1 windows" || fail "profile with a waiting slot not applied"
+# (Asked by startup.c: a key with a dot, so grep, not -f.)
+asked() {
+    v=$($DECKWM_MSG get_diag | grep -o '"startup\.c":[0-9]*' | cut -d: -f2)
+    echo "${v:-0}"
+}
+whole() { echo $(( $(d compositor.frames) - $(d compositor.redraws.partial) )); }
+sleep 1.5
+w0=$(whole) a0=$(asked)
+sleep 2.2
+$DECKWM_MSG get_tree | grep -q '"waiting":"wait"' || fail "slot stopped waiting"
+[ "$(asked)" -gt "$a0" ] || fail "the slot's countdown was not repainted"
+expect_eq "$(whole)" "$w0" "whole-screen redraws while a slot waits"
+stop_wm
+rm -f "$PROFILE"
