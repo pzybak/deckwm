@@ -610,7 +610,8 @@ void boot_dump(struct json_writer *w)
 {
     static const char *const modes[] = { "hidden", "boot", "diag" };
     static const char *const states[] = { "wait", "ok", "warn", "fail", "note" };
-    wm_status_refresh();
+    /* No fresh sample here: asking for diagnostics must not cost a full
+     * read of /sys or change what it measures. */
     gather();
     jw_obj_begin(w);
     jw_key(w, "mode"); jw_str(w, modes[B.mode]);

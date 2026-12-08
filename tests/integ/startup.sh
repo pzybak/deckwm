@@ -247,7 +247,13 @@ asked() {
     v=$($DECKWM_MSG get_diag | grep -o '"startup\.c":[0-9]*' | cut -d: -f2)
     echo "${v:-0}"
 }
-whole() { echo $(( $(d compositor.frames) - $(d compositor.redraws.partial) )); }
+# Both counts from one snapshot: a frame between two queries would skew it.
+whole() {
+    $DECKWM_MSG get_diag >"$DECKWM_TEST_TMP/diag.json"
+    f=$(grep -o '"frames":[0-9]*' "$DECKWM_TEST_TMP/diag.json" | head -n 1 | cut -d: -f2)
+    p=$(grep -o '"partial":[0-9]*' "$DECKWM_TEST_TMP/diag.json" | head -n 1 | cut -d: -f2)
+    echo $((f - p))
+}
 sleep 1.5
 w0=$(whole) a0=$(asked)
 sleep 2.2
