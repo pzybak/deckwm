@@ -200,3 +200,36 @@ $DECKWM_MSG -q console && fail "console opened without a compositor"
 $DECKWM_MSG console 2>&1 | grep -q compositor || fail "no reason given"
 printf 'x\n' | $DECKWM_MSG console dmenu && fail "dmenu without a compositor"
 stop_wm
+# --- Closed a while, the console frees its app and $PATH lists (a minute
+# normally, shortened here); the next open builds them again.
+printf 'effects no\n' >"$DECKWM_TEST_TMP/cfg"
+export DECKWM_TEST_CONSOLE_IDLE_MS=300
+start_wm -c "$DECKWM_TEST_TMP/cfg"
+unset DECKWM_TEST_CONSOLE_IDLE_MS
+cached_none() { [ "$($DECKWM_MSG -f console.cached get_diag)" = 0 ]; }
+cached_none || fail "lists held before the first open"
+open_console
+expect_eq "$(c total)" 2 "two apps"
+xdotool key Escape
+closed || fail "Escape did not close"
+[ "$($DECKWM_MSG -f console.cached get_diag)" -gt 0 ] || fail "lists dropped at once"
+wait_until cached_none || fail "lists not freed after the console stayed closed"
+open_console
+expect_eq "$(c total)" 2 "apps listed again after the lists were freed"
+type_text probe
+expect_eq "$(c selected)" "Probe App" "an app found again"
+xdotool key ctrl+u
+type_text "!xdotoo"
+$DECKWM_MSG get_diag | grep -q '"name":"xdotool"' || fail "\$PATH not listed after the free"
+xdotool key Escape
+closed
+wait_until cached_none || fail "lists not freed after the second close"
+# Reopened within the time, nothing is freed under the open console.
+open_console
+type_text "!xdotoo"
+sleep 0.5
+$DECKWM_MSG get_diag | grep -q '"name":"xdotool"' || fail "open console lost its list"
+[ "$($DECKWM_MSG -f console.cached get_diag)" -gt 0 ] || fail "lists freed while open"
+xdotool key Escape
+closed
+stop_wm

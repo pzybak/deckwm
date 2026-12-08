@@ -4,9 +4,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-[ -d build ] || meson setup build >/dev/null
+# Warnings are errors here, though not by default (that is for
+# packagers). Build dirs made by a plain `meson setup`, or before the
+# default changed, get it switched on too.
+[ -d build ] || meson setup build -Dwerror=true >/dev/null
 [ -d build-asan ] || meson setup build-asan -Db_sanitize=address,undefined \
-    -Dbuildtype=debug >/dev/null
+    -Dbuildtype=debug -Dwerror=true >/dev/null
+for b in build build-asan; do
+    meson configure "$b" -Dwerror=true >/dev/null
+done
 
 rc=0
 for b in build build-asan; do

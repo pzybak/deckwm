@@ -71,10 +71,15 @@ locks. All keys and settings: `man deckwm`, `man 5 deckwm`; scripting:
 ## Develop
 
 ```sh
-meson setup build
+meson setup build -Dwerror=true
 meson compile -C build
 meson test -C build
 ```
+
+`werror` defaults to false so that a warning from a newer compiler can't
+fail a distro or AUR build. Turn it on while developing, as above;
+`tools/check.sh` turns it on in both of its build directories, existing
+ones included.
 
 The sanitizer build and every test suite: `sh tools/check.sh`.
 Integration tests run deckwm inside a private Xvfb; set
