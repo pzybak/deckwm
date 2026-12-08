@@ -495,6 +495,28 @@ static void add_check(const char *fmt, ...)
     va_end(ap);
 }
 
+/* Whether logind will set the brightness: a running deckwm knows (it is
+ * in a session and logind hasn't refused); otherwise, whether logind
+ * runs at all. */
+static bool brightness_by_logind(void)
+{
+    char *reply = NULL;
+    if (ipc_send(IPC_GET_DIAG, "", &reply) && reply) {
+        const char *err;
+        size_t off;
+        struct json *j = json_parse(reply, strlen(reply), &err, &off);
+        bool yes = !strcmp(json_str(json_path(j, "osd.brightness_via"), ""), "logind");
+        json_free(j);
+        free(reply);
+        return yes;
+    }
+    free(reply);
+    const char *root = getenv("DECKWM_SYSROOT");
+    char path[512];
+    snprintf(path, sizeof path, "%s/run/systemd/seats", root ? root : "");
+    return access(path, F_OK) == 0;
+}
+
 static void run_checks(void)
 {
     distro_detect(getenv("DECKWM_SYSROOT"), &S.distro);
@@ -508,6 +530,12 @@ static void run_checks(void)
     const char *missing[8];
     size_t nm = 0;
     for (size_t i = 0; i < sizeof tools / sizeof *tools; i++) {
+        /* logind sets the brightness itself; brightnessctl is only the
+         * fallback without it. */
+        if (!strcmp(tools[i].prog, "brightnessctl") && brightness_by_logind()) {
+            add_check("%-4s %-14s %s", "OK", "logind", tools[i].what);
+            continue;
+        }
         bool ok = desktop_in_path(tools[i].prog);
         add_check("%-4s %-14s %s%s", ok ? "OK" : "--", tools[i].prog,
                   ok ? "" : "missing: ", ok ? tools[i].what : tools[i].without);
