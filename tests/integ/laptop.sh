@@ -187,14 +187,16 @@ sleep 0.2
 p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
 [ "$p1" -gt "$p0" ] || fail "the readout's change was not a partial redraw ($p0 -> $p1)"
 expect_eq "$(o value)" 70% "new backlight value"
-same=0
-for try in 1 2 3; do
-    "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm"
-    cmd screenshot "$DECKWM_TEST_TMP/whole.ppm"
-    cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" && { same=1; break; }
-    sleep 0.3
-done
-[ "$same" = 1 ] || fail "readout: the screen differs from a whole redraw"
+# A comparison that doesn't count gets a new backlight value.
+bl=700
+dim() {
+    a=$(asks laptop.c)
+    bl=$((bl - 50))
+    printf '%s\n' "$bl" >"$BL/intel_backlight/brightness"
+    t=0
+    while [ "$(asks laptop.c)" = "$a" ] && [ $t -lt 20 ]; do sleep 0.05; t=$((t + 1)); done
+}
+screen_matches_redraw "readout" dim
 expect_eq "$(o visible)" true "still shown"
 
 # Readout at the top when configured; bad arguments are refused.

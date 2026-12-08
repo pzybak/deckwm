@@ -115,13 +115,15 @@ sleep 0.2
 p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
 [ "$p1" -gt "$p0" ] || fail "the new reading was not a partial redraw ($p0 -> $p1)"
 expect_eq "$($DECKWM_MSG -f battery.percent get_status)" 40 "battery reading"
-same=0
-for try in 1 2 3; do
-    "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm"
-    cmd screenshot "$DECKWM_TEST_TMP/whole.ppm"
-    cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" && { same=1; break; }
-    sleep 0.4
-done
-[ "$same" = 1 ] || fail "bar: the screen differs from a whole redraw"
+# A comparison that doesn't count gets a new reading (one percent down).
+e=20000000
+drain() {
+    a=$(asks wm.c)
+    e=$((e - 500000))
+    put /sys/class/power_supply/BAT0/energy_now "$e"
+    t=0
+    while [ "$(asks wm.c)" = "$a" ] && [ $t -lt 60 ]; do sleep 0.05; t=$((t + 1)); done
+}
+screen_matches_redraw "bar" drain
 kill "$idle_PID"
 stop_wm

@@ -110,3 +110,85 @@ win_mapped() {
 expect_eq() {
     [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"
 }
+
+# comp_diag FIELD: one field of get_diag's compositor part.
+comp_diag() {
+    $DECKWM_MSG -f "compositor.$1" get_diag
+}
+
+# comp_idle: wait (up to 10 s) until no frame has been drawn for 0.5 s.
+comp_idle() {
+    _ci_last=$(comp_diag frames)
+    _ci_still=0
+    tries=200
+    while [ "$_ci_still" -lt 10 ] && [ "$tries" -gt 0 ]; do
+        sleep 0.05
+        _ci_now=$(comp_diag frames)
+        if [ "$_ci_now" = "$_ci_last" ]; then
+            _ci_still=$((_ci_still + 1))
+        else
+            _ci_still=0
+            _ci_last=$_ci_now
+        fi
+        tries=$((tries - 1))
+    done
+    [ "$_ci_still" -ge 10 ]
+}
+
+# screen_matches_redraw MESSAGE [CMD...]: the screen as partial frames left
+# it must be exactly what a whole redraw gives. `screenshot` draws one
+# whole frame and also shows it, which repairs the screen, so a try counts
+# only when that frame was the only one, was whole, and nothing asked for
+# another meanwhile; a difference then fails at once. After a try that
+# doesn't count, CMD (or time, without one) must bring new partial frames,
+# and only partial ones, before the next try.
+screen_matches_redraw() {
+    _sm_msg=$1
+    shift
+    _sm_try=0
+    while [ "$_sm_try" -lt 5 ]; do
+        _sm_try=$((_sm_try + 1))
+        comp_idle || fail "$_sm_msg: the screen never settled"
+        _sm_by0=$(comp_diag redraws.by)
+        _sm_p0=$(comp_diag redraws.partial)
+        _sm_f0=$(comp_diag frames)
+        "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm" ||
+            fail "$_sm_msg: cannot grab the screen"
+        $DECKWM_MSG -q screenshot "$DECKWM_TEST_TMP/whole.ppm" ||
+            fail "$_sm_msg: screenshot failed"
+        _sm_f1=$(comp_diag frames)
+        _sm_p1=$(comp_diag redraws.partial)
+        _sm_by1=$(comp_diag redraws.by)
+        if [ "$_sm_f1" -eq $((_sm_f0 + 1)) ] && [ "$_sm_p1" = "$_sm_p0" ] &&
+            [ "$_sm_by1" = "$_sm_by0" ]; then
+            cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" && return 0
+            [ -n "${DECKWM_TEST_KEEP:-}" ] &&
+                cp "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" "$DECKWM_TEST_KEEP"
+            fail "$_sm_msg: the screen differs from a whole redraw (try $_sm_try)"
+        fi
+        echo "$_sm_msg: try $_sm_try inconclusive (frames $_sm_f0 -> $_sm_f1," \
+            "partial $_sm_p0 -> $_sm_p1)" >&2
+        # The screen is repaired now: bring it a partial state again.
+        _sm_fresh=0
+        while [ "$_sm_fresh" = 0 ] && [ "$_sm_try" -lt 5 ]; do
+            comp_idle || fail "$_sm_msg: the screen never settled"
+            _sm_fb=$(comp_diag frames)
+            _sm_pb=$(comp_diag redraws.partial)
+            [ $# -gt 0 ] && "$@"
+            tries=200
+            while [ "$(comp_diag redraws.partial)" = "$_sm_pb" ] && [ "$tries" -gt 0 ]; do
+                sleep 0.05
+                tries=$((tries - 1))
+            done
+            comp_idle || fail "$_sm_msg: the screen never settled"
+            _sm_df=$(($(comp_diag frames) - _sm_fb))
+            _sm_dp=$(($(comp_diag redraws.partial) - _sm_pb))
+            if [ "$_sm_dp" -gt 0 ] && [ "$_sm_df" -eq "$_sm_dp" ]; then
+                _sm_fresh=1
+            else
+                _sm_try=$((_sm_try + 1))
+            fi
+        done
+    done
+    fail "$_sm_msg: no conclusive comparison in 5 tries"
+}
