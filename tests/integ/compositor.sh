@@ -13,6 +13,14 @@ expect_eq "$(d active)" true "compositor running"
 cmd effects off
 expect_eq "$(d backend)" copy "copy backend under Xvfb (no DRI3)"
 d renderer | grep -qi llvmpipe || fail "renderer: $(d renderer)"
+# No Mesa disk shader cache in deckwm (its thread is named "...:disk$N"),
+# while programs deckwm starts keep theirs.
+grep -l 'disk\$' /proc/"$WM_PID"/task/*/comm 2>/dev/null | grep -q . &&
+    fail "Mesa's shader-cache thread runs in deckwm"
+cmd exec "env > $DECKWM_TEST_TMP/child.env"
+wait_until test -s "$DECKWM_TEST_TMP/child.env" || fail "exec did not run"
+grep -q MESA_SHADER_CACHE_DISABLE "$DECKWM_TEST_TMP/child.env" &&
+    fail "started programs inherit the shader-cache switch"
 
 spawn_client a --class A --size 400x300
 spawn_client b --class B --size 400x300

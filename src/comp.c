@@ -705,9 +705,22 @@ static bool egl_setup(void)
         return false;
     }
     EGLint pattrs[] = { EGL_PLATFORM_XCB_SCREEN_EXT, 0, EGL_NONE };
+    /* No disk shader cache for deckwm itself: its few small shaders
+     * compile in milliseconds, while Mesa's cache, shared with every
+     * other program, can make the process that adds an entry rewrite and
+     * evict gigabytes of it (seen on the T490: GBs written in hours).
+     * Mesa reads this when the display is set up; it's removed again so
+     * programs deckwm starts keep their cache. A value the user set is
+     * left alone. */
+    bool own_env = !getenv("MESA_SHADER_CACHE_DISABLE");
+    if (own_env)
+        setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
     comp.dpy = get_display(EGL_PLATFORM_XCB_EXT, wm.conn, pattrs);
     EGLint maj, min;
-    if (comp.dpy == EGL_NO_DISPLAY || !eglInitialize(comp.dpy, &maj, &min)) {
+    bool init_ok = comp.dpy != EGL_NO_DISPLAY && eglInitialize(comp.dpy, &maj, &min);
+    if (own_env)
+        unsetenv("MESA_SHADER_CACHE_DISABLE");
+    if (!init_ok) {
         log_warn("compositor: cannot initialize EGL on this display");
         comp.dpy = EGL_NO_DISPLAY;
         return false;
