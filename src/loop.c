@@ -115,6 +115,17 @@ int loop_add_prepare(struct loop *loop, loop_prepare_cb cb, void *data)
     return 0;
 }
 
+void loop_remove_prepare(struct loop *loop, loop_prepare_cb cb, void *data)
+{
+    for (size_t i = 0; i < loop->nprep; i++)
+        if (loop->prep[i].cb == cb && loop->prep[i].data == data) {
+            memmove(&loop->prep[i], &loop->prep[i + 1],
+                    (loop->nprep - i - 1) * sizeof *loop->prep);
+            loop->nprep--;
+            return;
+        }
+}
+
 static void timer_ready(void *data, int fd, short revents)
 {
     struct loop_timer *t = data;
