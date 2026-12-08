@@ -270,19 +270,19 @@ TEST(config_directives)
     struct config *c = config_load_string("", "t");
     CHECK_EQ_INT(c->bar.side, BAR_TOP);
     CHECK_EQ_INT(c->bar.nfields, 7);
-    CHECK(c->bar.seconds);
+    CHECK(!c->bar.seconds); /* HH:MM by default */
     CHECK(c->bar.date);
     config_free(c);
     c = config_load_string("bar date no\n", "t");
     CHECK(!c->bar.date);
     CHECK_EQ_INT(c->nerrors, 0);
     config_free(c);
-    c = config_load_string("bar position bottom\nbar fields grid cpu clock\nbar seconds no\n"
+    c = config_load_string("bar position bottom\nbar fields grid cpu clock\nbar seconds yes\n"
                            "output HDMI-1 bar left\ntray nm-applet original\nbar fields sparkle\n",
                            "t");
     CHECK_EQ_INT(c->bar.side, BAR_BOTTOM);
     CHECK_EQ_INT(c->bar.nfields, 0); /* the bad line replaced the list */
-    CHECK(!c->bar.seconds);
+    CHECK(c->bar.seconds);
     CHECK_EQ_INT(c->noutputs, 1);
     CHECK_EQ_INT(c->outputs[0].bar_side, BAR_LEFT);
     CHECK_EQ_INT(c->bar.ntray_original, 1);
@@ -290,6 +290,19 @@ TEST(config_directives)
     config_free(c);
 }
 
+/* The status parts the sampler reads follow the fields. */
+TEST(status_parts)
+{
+    struct bar_fields f = { { BF_GRID, BF_NOTIFY, BF_WIFI, BF_BATTERY, BF_VOLUME, BF_CLOCK,
+                              BF_TRAY }, 7 };
+    CHECK_EQ_INT((int)bar_status_parts(&f), (int)(STATUS_WIFI | STATUS_BATTERY));
+    f = (struct bar_fields){ { BF_CPU, BF_MEM, BF_DISK, BF_TEMP, BF_VPN, BF_BRIGHTNESS }, 6 };
+    CHECK_EQ_INT((int)bar_status_parts(&f), (int)(STATUS_CPU | STATUS_MEM | STATUS_DISK |
+                                                  STATUS_TEMP | STATUS_VPN |
+                                                  STATUS_BACKLIGHT));
+    f.n = 0;
+    CHECK_EQ_INT((int)bar_status_parts(&f), 0);
+}
 int main(void)
 {
     t = theme_fallback();
@@ -299,6 +312,7 @@ int main(void)
     RUN(changed_area);
     RUN(status_text);
     RUN(config_directives);
+    RUN(status_parts);
     theme_free(t);
     return test_summary();
 }

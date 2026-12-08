@@ -219,6 +219,8 @@ bool query_handle_ipc(uint32_t type, const char *payload, size_t len,
         break;
     }
     case IPC_GET_STATUS:
+        /* The bar's sample leaves out what it doesn't show. */
+        wm_status_refresh();
         status_dump(&w, &wm.status);
         break;
     case IPC_GET_DIAG:

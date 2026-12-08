@@ -76,6 +76,8 @@ bool bar_changed_area(const struct deco *old, const struct deco *cur, const stru
 /* The status readings (CPU through brightness) as the bar shows them, in
  * one string: if it is the same as before, those fields look the same. */
 void bar_status_text(const struct status *st, char *out, size_t len);
+/* The status parts (STATUS_*) the fields show, so only those are read. */
+unsigned bar_status_parts(const struct bar_fields *f);
 bool bar_field_from_name(const char *s, enum bar_field *out);
 bool bar_side_from_name(const char *s, enum bar_side *out);
 
