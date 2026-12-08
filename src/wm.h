@@ -128,4 +128,9 @@ int wm_client_tag(const struct client *c);
 /* The client with number `tag` on the current node, or NULL. */
 struct client *wm_client_by_tag(int tag);
 
+/* The screen can't be seen (locked, or the display is off): stop the
+ * clock, status and window-stats timers and drawing. Resuming takes a
+ * status sample and redraws everything. Called by lock.c. */
+void wm_set_paused(bool paused);
+
 #endif

@@ -28,9 +28,13 @@ static struct {
     pthread_mutex_t lock;       /* guards `state` */
     struct volume_state state;
     char where[256];            /* sink and port last seen */
+    /* The default sink and source (mainloop thread only): events about
+     * other devices, monitors included, are ignored. */
+    uint32_t sink_idx, source_idx;
     bool ready;                 /* context is READY (mainloop thread's view) */
     char server[256];
-} v = { .efd = -1, .lock = PTHREAD_MUTEX_INITIALIZER };
+} v = { .efd = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .sink_idx = PA_INVALID_INDEX,
+        .source_idx = PA_INVALID_INDEX };
 
 static void notify(void)
 {
@@ -57,11 +61,24 @@ static int percent(const pa_cvolume *cv)
     return (int)((pa_cvolume_avg(cv) * 100 + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM);
 }
 
+static bool same_state(const struct volume_state *a, const struct volume_state *b)
+{
+    return a->connected == b->connected && a->known == b->known &&
+           a->percent == b->percent && a->muted == b->muted &&
+           a->mic_known == b->mic_known && a->mic_muted == b->mic_muted &&
+           a->port_changes == b->port_changes && !strcmp(a->sink, b->sink) &&
+           !strcmp(a->port, b->port) && !strcmp(a->mic, b->mic);
+}
+
 static void sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *data)
 {
     if (eol || !i)
         return;
+    v.sink_idx = i->index;
     pthread_mutex_lock(&v.lock);
+    /* Servers send events for changes deckwm doesn't show (other
+     * properties, streams' levels); only tell the WM about ours. */
+    struct volume_state old = v.state;
     /* A different output (or port: speakers to headphones) counts as a
      * switch, but not the first one seen after connecting. */
     char where[256];
@@ -76,20 +93,26 @@ static void sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *data)
     snprintf(v.state.sink, sizeof v.state.sink, "%s", i->description ? i->description : i->name);
     snprintf(v.state.port, sizeof v.state.port, "%s",
              i->active_port && i->active_port->description ? i->active_port->description : "");
+    bool changed = !same_state(&old, &v.state);
     pthread_mutex_unlock(&v.lock);
-    notify();
+    if (changed)
+        notify();
 }
 
 static void source_cb(pa_context *c, const pa_source_info *i, int eol, void *data)
 {
     if (eol || !i)
         return;
+    v.source_idx = i->index;
     pthread_mutex_lock(&v.lock);
+    struct volume_state old = v.state;
     v.state.mic_known = true;
     v.state.mic_muted = i->mute;
     snprintf(v.state.mic, sizeof v.state.mic, "%s", i->description ? i->description : i->name);
+    bool changed = !same_state(&old, &v.state);
     pthread_mutex_unlock(&v.lock);
-    notify();
+    if (changed)
+        notify();
 }
 
 static void server_cb(pa_context *c, const pa_server_info *i, int eol_unused, void *data)
@@ -115,8 +138,34 @@ static void refresh(pa_context *c)
 
 static void subscribe_cb(pa_context *c, pa_subscription_event_type_t t, uint32_t idx, void *data)
 {
-    /* Any sink, source or server change: re-read the defaults. Cheap. */
-    refresh(c);
+    bool removed = (t & PA_SUBSCRIPTION_EVENT_TYPE_MASK) == PA_SUBSCRIPTION_EVENT_REMOVE;
+    pa_operation *op = NULL;
+    switch (t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) {
+    case PA_SUBSCRIPTION_EVENT_SERVER:
+        /* The default output or input may have changed. */
+        refresh(c);
+        break;
+    case PA_SUBSCRIPTION_EVENT_SINK:
+        /* Only the default output; other sinks don't show. Removing it
+         * makes the server pick another default. */
+        if (v.sink_idx == PA_INVALID_INDEX || (removed && idx == v.sink_idx))
+            refresh(c);
+        else if (idx == v.sink_idx && !removed)
+            op = pa_context_get_sink_info_by_index(c, idx, sink_cb, NULL);
+        break;
+    case PA_SUBSCRIPTION_EVENT_SOURCE:
+        /* Only the default input; monitors of outputs change with every
+         * stream. */
+        if (v.source_idx == PA_INVALID_INDEX || (removed && idx == v.source_idx))
+            refresh(c);
+        else if (idx == v.source_idx && !removed)
+            op = pa_context_get_source_info_by_index(c, idx, source_cb, NULL);
+        break;
+    default:
+        break;
+    }
+    if (op)
+        pa_operation_unref(op);
 }
 
 static void connect_ctx(void);
@@ -151,6 +200,7 @@ static void state_cb(pa_context *c, void *data)
     case PA_CONTEXT_READY:
         log_info("volume: connected to the sound server");
         v.ready = true;
+        v.sink_idx = v.source_idx = PA_INVALID_INDEX;
         set_connected(true);
         pa_context_set_subscribe_callback(c, subscribe_cb, NULL);
         pa_operation_unref(pa_context_subscribe(
@@ -197,11 +247,13 @@ static void efd_ready(void *data, int fd, short revents)
     uint64_t n;
     if (read(fd, &n, sizeof n) < 0)
         return;
-    if (v.cb) {
-        struct volume_state s;
-        volume_get(&s);
+    struct volume_state s;
+    volume_get(&s);
+    /* Logged here, on deckwm's thread; the log isn't for two threads. */
+    log_debug("volume: %s%d%%%s%s", s.connected ? "" : "disconnected, ", s.percent,
+              s.muted ? " muted" : "", s.mic_known && s.mic_muted ? ", mic muted" : "");
+    if (v.cb)
         v.cb(v.cb_data, &s);
-    }
 }
 
 bool volume_init(struct loop *loop, const char *server, volume_cb cb, void *data)

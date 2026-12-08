@@ -176,7 +176,13 @@ static void tick_cb(void *data)
             wm_arrange();
     }
     finish_if_done();
-    comp_schedule();
+    /* Only the waiting slots' countdowns change. (The boot panel redraws
+     * itself on its own timer while it is up.) */
+    for (size_t i = 0; i < S.n; i++) {
+        const struct slot *s = &S.v[i];
+        if (waiting(s) && s->con && s->con->visible)
+            comp_damage(s->con->rect.x, s->con->rect.y, s->con->rect.w, s->con->rect.h);
+    }
 }
 
 void startup_apply(void)

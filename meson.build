@@ -53,6 +53,13 @@ xcb_screensaver = dependency('xcb-screensaver', required : false)
 if xcb_screensaver.found()
   add_project_arguments('-DHAVE_XCB_SCREENSAVER', language : 'c')
 endif
+# Whether the display is on (DPMS), to stop drawing while it is off. Part
+# of libxcb on Arch; libxcb-dpms0-dev on Debian/Ubuntu. Without it only
+# the lock screen pauses drawing.
+xcb_dpms = dependency('xcb-dpms', required : false)
+if xcb_dpms.found()
+  add_project_arguments('-DHAVE_XCB_DPMS', language : 'c')
+endif
 xkbcommon = dependency('xkbcommon')
 xkbcommon_x11 = dependency('xkbcommon-x11')
 
@@ -133,7 +140,7 @@ core = declare_dependency(link_with : core_lib, include_directories : core_inc,
 deckwm = executable('deckwm',
   wm_src + [default_config_c],
   dependencies : [core, xcb, xcb_icccm, xcb_randr, xcb_res, xcb_xkb, xkbcommon_x11,
-    xcb_screensaver] + gfx_deps + sys_deps,
+    xcb_screensaver, xcb_dpms] + gfx_deps + sys_deps,
   install : true)
 
 # The lock screen's helpers, run by xsecurelock (their names must start
