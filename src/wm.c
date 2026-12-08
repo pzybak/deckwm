@@ -725,12 +725,37 @@ struct client *wm_client_by_tag(int tag)
     return NULL;
 }
 
-/* Every 2 s: battery, CPU, memory, disk, Wi-Fi, VPN, temperature. */
-static void sample_status(void *data)
+/* The status parts something on screen shows: the bar's fields (if any
+ * output has a bar), Wi-Fi while the boot panel or a laptop readout is
+ * up. The sampler adds the battery. */
+static unsigned wanted_status(void)
 {
-    status_sample(&wm.sampler, &wm.status, loop_now_ms());
+    unsigned parts = 0;
+    bool bar = wm.config && wm.config->bar.side != BAR_NONE;
+    for (size_t i = 0; wm.config && !bar && i < wm.config->noutputs; i++)
+        bar = wm.config->outputs[i].bar_side >= 0 && wm.config->outputs[i].bar_side != BAR_NONE;
+    if (bar) {
+        struct bar_fields f = config_fields();
+        parts |= bar_status_parts(&f);
+    }
+    if (boot_visible() || laptop_osd_visible())
+        parts |= STATUS_WIFI;
+    return parts;
+}
+
+/* Every 2 s: the battery and what is shown of backlight, CPU, memory,
+ * disk, Wi-Fi, VPN and temperature. full reads all of them. */
+static void update_status(bool full)
+{
+    status_sample_set_wanted(&wm.sampler, wanted_status());
+    if (full)
+        status_sample_all(&wm.sampler, &wm.status, loop_now_ms());
+    else
+        status_sample(&wm.sampler, &wm.status, loop_now_ms());
     struct wifi *wf = &wm.status.wifi;
-    if (wf->present && wf->connected) {
+    if (!full && !(wm.sampler.wanted & STATUS_WIFI)) {
+        /* Not read this time: the SSID stays as it was. */
+    } else if (wf->present && wf->connected) {
         char ssid[64];
         if (wifi_ssid(wf->iface, ssid, sizeof ssid))
             snprintf(wf->ssid, sizeof wf->ssid, "%s", ssid);
@@ -747,6 +772,16 @@ static void sample_status(void *data)
         return;
     snprintf(shown, sizeof shown, "%s", text);
     wm_bars_changed();
+}
+
+static void sample_status(void *data)
+{
+    update_status(false);
+}
+
+void wm_status_refresh(void)
+{
+    update_status(true);
 }
 
 static void volume_changed(void *data, const struct volume_state *s)
@@ -1460,6 +1495,9 @@ void wm_reload_from(const char *path, bool run_exec)
     wm_apply_theme();
     comp_config_changed();
     wm_arrange();
+    /* The bar's fields may have changed: read what they show now rather
+     * than leaving them empty or stale until the next sample. */
+    sample_status(NULL);
     if (run_exec)
         run_execs(cfg->exec_always, cfg->nexec_always);
     log_info("config %s (%zu bindings, %zu errors)", run_exec ? "reloaded" : "previewed",

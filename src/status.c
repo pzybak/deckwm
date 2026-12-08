@@ -527,6 +527,7 @@ void status_sampler_init(struct status_sampler *s, const char *root, const char 
     memset(s, 0, sizeof *s);
     snprintf(s->root, sizeof s->root, "%s", root ? root : "");
     snprintf(s->disk_path, sizeof s->disk_path, "%s", disk_path ? disk_path : "/");
+    s->wanted = STATUS_ALL;
 }
 
 void status_sampler_free(struct status_sampler *s)
@@ -585,7 +586,13 @@ static double sample_temp(struct status_sampler *s, bool due)
     return hottest_zone(s->root, &s->zones);
 }
 
-void status_sample(struct status_sampler *s, struct status *st, uint64_t now_ms)
+void status_sample_set_wanted(struct status_sampler *s, unsigned parts)
+{
+    s->wanted = (parts & STATUS_ALL) | STATUS_BATTERY;
+}
+
+static void sample_parts(struct status_sampler *s, struct status *st, uint64_t now_ms,
+                         unsigned parts)
 {
     const char *root = s->root;
     bool due = !s->found || now_ms < s->found_ms ||
@@ -593,12 +600,17 @@ void status_sample(struct status_sampler *s, struct status *st, uint64_t now_ms)
     if (due) {
         s->found = true;
         s->found_ms = now_ms;
+        s->found_parts = 0;
     }
-    sample_battery(s, &st->bat, due);
-    st->backlight_percent = sample_backlight(s, due);
+    /* A part that wasn't wanted at the last discovery has never been
+     * looked for: look now. */
+#define DUE(p) (due || !(s->found_parts & (p)))
+    sample_battery(s, &st->bat, DUE(STATUS_BATTERY));
+    if (parts & STATUS_BACKLIGHT)
+        st->backlight_percent = sample_backlight(s, DUE(STATUS_BACKLIGHT));
 
     uint64_t busy, total;
-    if (status_read_cpu(root, &busy, &total)) {
+    if ((parts & STATUS_CPU) && status_read_cpu(root, &busy, &total)) {
         if (s->have_cpu && total > s->cpu_total)
             st->cpu_percent = 100.0 * (double)(busy - s->cpu_busy) /
                               (double)(total - s->cpu_total);
@@ -606,39 +618,59 @@ void status_sample(struct status_sampler *s, struct status *st, uint64_t now_ms)
         s->cpu_total = total;
         s->have_cpu = true;
     }
-    status_read_mem(root, &st->mem_total_kb, &st->mem_avail_kb);
+    if (parts & STATUS_MEM)
+        status_read_mem(root, &st->mem_total_kb, &st->mem_avail_kb);
 
-    char dp[512];
-    snprintf(dp, sizeof dp, "%s%s", root, s->disk_path);
-    struct statvfs vfs;
-    if (statvfs(dp, &vfs) == 0) {
-        st->disk_total_kb = (uint64_t)vfs.f_blocks * vfs.f_frsize / 1024;
-        st->disk_free_kb = (uint64_t)vfs.f_bavail * vfs.f_frsize / 1024;
+    if (parts & STATUS_DISK) {
+        char dp[512];
+        snprintf(dp, sizeof dp, "%s%s", root, s->disk_path);
+        struct statvfs vfs;
+        if (statvfs(dp, &vfs) == 0) {
+            st->disk_total_kb = (uint64_t)vfs.f_blocks * vfs.f_frsize / 1024;
+            st->disk_free_kb = (uint64_t)vfs.f_bavail * vfs.f_frsize / 1024;
+        }
     }
 
     /* One listing of the interfaces serves Wi-Fi and VPN. VPN tunnels
      * appear when they connect, so the listing is taken every time; the
      * wireless check runs only when the names change. */
-    list_dir(root, "/sys/class/net", &s->net, NULL);
-    uint64_t sig = names_hash(&s->net);
-    if (due || sig != s->net_sig) {
-        find_wifi(root, &s->net, s->wifi_if, sizeof s->wifi_if);
-        s->net_sig = sig;
+    if (parts & (STATUS_WIFI | STATUS_VPN))
+        list_dir(root, "/sys/class/net", &s->net, NULL);
+    if (parts & STATUS_WIFI) {
+        uint64_t sig = names_hash(&s->net);
+        if (DUE(STATUS_WIFI) || sig != s->net_sig) {
+            find_wifi(root, &s->net, s->wifi_if, sizeof s->wifi_if);
+            s->net_sig = sig;
+        }
+        struct netdev dev = { 0 };
+        fill_wifi(root, s->wifi_if, &st->wifi, &dev);
+        if (st->wifi.present && s->wifi_ms && now_ms > s->wifi_ms &&
+            !strcmp(dev.name, s->wifi_last.name)) {
+            double secs = (double)(now_ms - s->wifi_ms) / 1000.0;
+            st->wifi.rx_kbs = dev.rx_bytes >= s->wifi_last.rx_bytes
+                ? (double)(dev.rx_bytes - s->wifi_last.rx_bytes) / 1024.0 / secs : 0;
+            st->wifi.tx_kbs = dev.tx_bytes >= s->wifi_last.tx_bytes
+                ? (double)(dev.tx_bytes - s->wifi_last.tx_bytes) / 1024.0 / secs : 0;
+        }
+        s->wifi_last = dev;
+        s->wifi_ms = now_ms;
     }
-    struct netdev dev = { 0 };
-    fill_wifi(root, s->wifi_if, &st->wifi, &dev);
-    if (st->wifi.present && s->last_ms && now_ms > s->last_ms &&
-        !strcmp(dev.name, s->wifi_last.name)) {
-        double secs = (double)(now_ms - s->last_ms) / 1000.0;
-        st->wifi.rx_kbs = dev.rx_bytes >= s->wifi_last.rx_bytes
-            ? (double)(dev.rx_bytes - s->wifi_last.rx_bytes) / 1024.0 / secs : 0;
-        st->wifi.tx_kbs = dev.tx_bytes >= s->wifi_last.tx_bytes
-            ? (double)(dev.tx_bytes - s->wifi_last.tx_bytes) / 1024.0 / secs : 0;
-    }
-    s->wifi_last = dev;
-    find_vpn(root, &s->net, st->vpn, sizeof st->vpn);
-    st->temp_c = sample_temp(s, due);
-    s->last_ms = now_ms;
+    if (parts & STATUS_VPN)
+        find_vpn(root, &s->net, st->vpn, sizeof st->vpn);
+    if (parts & STATUS_TEMP)
+        st->temp_c = sample_temp(s, DUE(STATUS_TEMP));
+#undef DUE
+    s->found_parts |= parts | STATUS_BATTERY;
+}
+
+void status_sample(struct status_sampler *s, struct status *st, uint64_t now_ms)
+{
+    sample_parts(s, st, now_ms, s->wanted);
+}
+
+void status_sample_all(struct status_sampler *s, struct status *st, uint64_t now_ms)
+{
+    sample_parts(s, st, now_ms, STATUS_ALL);
 }
 
 void status_dump(struct json_writer *w, const struct status *st)

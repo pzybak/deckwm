@@ -133,4 +133,9 @@ struct client *wm_client_by_tag(int tag);
  * status sample and redraws everything. Called by lock.c. */
 void wm_set_paused(bool paused);
 
+/* The 2 s status sample reads only what the bar shows (and the battery).
+ * Readers that show everything (get_status, the boot and diag panels,
+ * the Wi-Fi readout) call this first for a full sample. */
+void wm_status_refresh(void);
+
 #endif

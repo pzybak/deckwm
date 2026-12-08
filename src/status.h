@@ -72,16 +72,30 @@ struct status_names {
  * STATUS_REDISCOVER_MS, when a cached device disappears, or (for power
  * supplies and network interfaces, which come and go) when the names in
  * their directory change. */
+/* The parts of a sample, for status_sample_set_wanted(). */
+enum {
+    STATUS_BATTERY   = 1u << 0,
+    STATUS_BACKLIGHT = 1u << 1,
+    STATUS_CPU       = 1u << 2,
+    STATUS_MEM       = 1u << 3,
+    STATUS_DISK      = 1u << 4,
+    STATUS_WIFI      = 1u << 5,
+    STATUS_VPN       = 1u << 6,
+    STATUS_TEMP      = 1u << 7,
+    STATUS_ALL       = (1u << 8) - 1
+};
 struct status_sampler {
     char root[256];
     char disk_path[256];
+    unsigned wanted;            /* STATUS_* read by status_sample() */
     uint64_t cpu_busy, cpu_total;
     bool have_cpu;
     struct netdev wifi_last;
-    uint64_t last_ms;
+    uint64_t wifi_ms;           /* when wifi_last was read */
     /* Discovery cache. */
     bool found;
     uint64_t found_ms;
+    unsigned found_parts;       /* STATUS_* looked for since found_ms */
     struct status_names supplies, net;    /* this sample's directory listings */
     uint64_t supplies_sig, net_sig;       /* ...and their hashes at discovery */
     struct status_names bats, mains;      /* system batteries, AC adapters */
@@ -94,8 +108,15 @@ struct status_sampler {
 void status_sampler_init(struct status_sampler *s, const char *root, const char *disk_path);
 void status_sampler_free(struct status_sampler *s);
 
-/* Refresh everything file-based at monotonic time now_ms. */
+/* Which parts status_sample() reads (STATUS_ALL until set). The battery
+ * is always read: the effects_battery rule needs it. Parts left out keep
+ * their last values in struct status. */
+void status_sample_set_wanted(struct status_sampler *s, unsigned parts);
+/* Refresh the wanted file-based parts at monotonic time now_ms. */
 void status_sample(struct status_sampler *s, struct status *st, uint64_t now_ms);
+/* Refresh every part once, whatever is wanted (for readers that show
+ * everything, like get_status). */
+void status_sample_all(struct status_sampler *s, struct status *st, uint64_t now_ms);
 
 /* Individual providers (also used by tests). */
 void status_read_battery(const char *root, struct battery *b);
