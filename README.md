@@ -137,7 +137,7 @@ there are man pages with more info:
 
 ## status
 
-deckwm is fully functional, without any major bugs so far, and its initial release is version 1.0.0. as issues are found, or i discover improvements to be made, updates will happen. i make no guarantee that this software will work for you, but i will try to make it work if it doesn't!
+deckwm is fully functional, without any major bugs so far, and its current release is version 1.1.0. as issues are found, or i discover improvements to be made, updates will happen. i make no guarantee that this software will work for you, but i will try to make it work if it doesn't!
 
 ## contributing
 
