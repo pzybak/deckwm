@@ -1995,11 +1995,34 @@ static void render(void)
     comp.frames++;
 }
 
+/* Kept outside `comp`, which is cleared when compositing stops. */
+static bool comp_paused;
+
+void comp_set_paused(bool paused)
+{
+    if (paused == comp_paused)
+        return;
+    comp_paused = paused;
+    if (paused) {
+        /* A running slide would wake the loop every 8 ms for nothing. */
+        if (comp.anim_timer)
+            loop_timer_arm(comp.anim_timer, 0, 0);
+    } else {
+        count_ask("resume");
+        need_full();
+    }
+}
+
 static void prepare(void *data)
 {
     if (!comp.active)
         return;
     check_bypass();
+    if (comp_paused) {
+        if (comp.anim_timer && loop_timer_armed(comp.anim_timer))
+            loop_timer_arm(comp.anim_timer, 0, 0);
+        return;
+    }
     if (comp.need_render || comp.pending_shot)
         render();
 }
@@ -2323,6 +2346,7 @@ void comp_dump(struct json_writer *w)
     jw_key(w, "backend"); jw_str(w, !comp.active ? NULL : comp.use_pixmap ? "pixmap" : "copy");
     jw_key(w, "renderer"); jw_str(w, comp.active ? comp.renderer : NULL);
     jw_key(w, "frames"); jw_int(w, (int64_t)comp.frames);
+    jw_key(w, "paused"); jw_bool(w, comp_paused);
     jw_key(w, "last_ms"); jw_num(w, comp.last_ms);
     jw_key(w, "max_ms"); jw_num(w, comp.max_ms);
     jw_key(w, "avg_ms"); jw_num(w, comp.frames ? comp.total_ms / (double)comp.frames : 0);

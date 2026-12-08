@@ -38,7 +38,7 @@ makepkg -si
 ```
 
 Other distributions: install meson, libxcb (with xcb-composite, damage,
-xfixes, shm, shape, randr, res, xkb and screensaver), xcb-util-wm,
+xfixes, shm, shape, randr, res, xkb, screensaver and dpms), xcb-util-wm,
 libxkbcommon-x11, EGL and GLES 2 (Mesa), libpulse, libsystemd, freetype,
 harfbuzz, fontconfig, ncursesw and xsecurelock, then:
 
