@@ -5,6 +5,7 @@
 #include "log.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/genetlink.h>
 #include <linux/netlink.h>
 #include <linux/nl80211.h>
@@ -12,8 +13,10 @@
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define NLA_DATA(a) ((void *)((char *)(a) + NLA_HDRLEN))
@@ -133,7 +136,68 @@ static void ssid_cb(void *ctx, const struct nlattr *a)
     c->out[n] = '\0';
 }
 
+/* The kernel counts every link up and down; joining another network
+ * goes through a disconnect, so the SSID can only change when this does.
+ * -1 if unknown. */
+static long carrier_changes(const char *iface)
+{
+    char path[128], buf[32];
+    snprintf(path, sizeof path, "/sys/class/net/%s/carrier_changes", iface);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = '\0';
+    char *end;
+    long v = strtol(buf, &end, 10);
+    return end == buf ? -1 : v;
+}
+
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static bool query_ssid(const char *iface, char *out, size_t len);
+
+/* The last answer, reused while the link hasn't gone down and up again;
+ * asked again anyway after REQUERY_MS in case the counter misses
+ * something. */
+#define REQUERY_MS 60000
+static struct {
+    bool valid;
+    char iface[32];
+    long changes;
+    uint64_t at;
+    char ssid[64];
+} cache;
+
 bool wifi_ssid(const char *iface, char *out, size_t len)
+{
+    long changes = carrier_changes(iface);
+    uint64_t now = now_ms();
+    if (cache.valid && changes >= 0 && changes == cache.changes &&
+        !strcmp(cache.iface, iface) && now - cache.at < REQUERY_MS) {
+        snprintf(out, len, "%s", cache.ssid);
+        return true;
+    }
+    bool ok = query_ssid(iface, out, len);
+    /* A failed request (e.g. just after the link came up) is retried at
+     * the next sample, as before. */
+    cache.valid = changes >= 0 && ok;
+    cache.changes = changes;
+    cache.at = now;
+    snprintf(cache.iface, sizeof cache.iface, "%s", iface);
+    snprintf(cache.ssid, sizeof cache.ssid, "%s", out);
+    return ok;
+}
+
+static bool query_ssid(const char *iface, char *out, size_t len)
 {
     *out = '\0';
     unsigned int idx = if_nametoindex(iface);
@@ -157,4 +221,5 @@ void wifi_fini(void)
         close(sock);
     sock = -1;
     family_id = -1;
+    memset(&cache, 0, sizeof cache);
 }
