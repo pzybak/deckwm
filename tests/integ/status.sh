@@ -31,7 +31,19 @@ if [ -n "$REAL" ] && [ -S "$REAL" ]; then
     export DECKWM_PULSE_SERVER="unix:$LINK"
 fi
 
+# deckwm's threads, and their names (Mesa names most of its own).
+threads() { ls "/proc/$WM_PID/task" | wc -l; }
+thread_names() { cat "/proc/$WM_PID/task"/*/comm | sort | uniq -c | tr -s ' \n' ' '; }
+# The sound server is watched from deckwm's own loop: libpulse's thread
+# ("threaded-ml") must never show up.
+no_pulse_thread() {
+    ! grep -qx threaded-ml "/proc/$WM_PID/task"/*/comm || fail "libpulse runs a thread: $(thread_names)"
+}
+
 start_wm
+n_start=$(threads)
+echo "threads at start: $n_start: $(thread_names)" >&2
+no_pulse_thread
 expect_eq "$(s battery.percent)" 74 "battery percent"
 expect_eq "$(s battery.state)" discharging "battery state"
 expect_eq "$(s battery.minutes_left)" 240 "time remaining"
@@ -59,7 +71,25 @@ if [ "$have_pulse" = 1 ]; then
     v=$(s volume.percent)
     [ "$v" -ge 0 ] && [ "$v" -le 150 ] || fail "volume out of range: $v"
     grep -q "volume: connected" "$DECKWM_TEST_TMP/deckwm.log" || fail "no connect log line"
+    echo "threads connected: $(threads): $(thread_names)" >&2
+    no_pulse_thread
+    # Mesa's threads (llvmpipe here) are there either way; connecting
+    # adds none.
+    expect_eq "$(threads)" "$n_start" "threads after connecting"
 else
     echo "no sound server: skipping volume checks" >&2
 fi
+stop_wm
+
+# Without the compositor nothing starts Mesa, so deckwm is one thread,
+# talking to the sound server included.
+printf 'compositor no\n' >"$DECKWM_TEST_TMP/nocomp"
+start_wm -c "$DECKWM_TEST_TMP/nocomp"
+if [ "$have_pulse" = 1 ]; then
+    wait_until sh -c "[ \"\$($DECKWM_MSG -f volume.known get_status)\" = true ]" ||
+        fail "no sound server without the compositor"
+fi
+sleep 0.3
+echo "threads without the compositor: $(threads): $(thread_names)" >&2
+expect_eq "$(threads)" 1 "threads without the compositor"
 stop_wm
