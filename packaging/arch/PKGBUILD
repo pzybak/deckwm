@@ -47,7 +47,8 @@ pkgver() {
 }
 
 build() {
-  arch-meson "$_name" build -Dintegration_tests=false
+  # A warning from a newer compiler or other CFLAGS must not fail the build.
+  arch-meson "$_name" build -Dintegration_tests=false -Dwerror=false
   meson compile -C build
 }
 
