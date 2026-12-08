@@ -286,10 +286,63 @@ static void hide_cb(void *data)
     comp_schedule();
 }
 
-/* While shown, re-read what isn't pushed to us (backlight, Wi-Fi). */
+static int measure(void *ctx, const char *s)
+{
+    return text_width(ctx, s);
+}
+
+/* The readout's text and where it goes on the focused output. False if
+ * it can't be drawn now. */
+static bool lay_out(struct osd_view *v, struct osd_metrics *m, struct rect *r, struct font **font)
+{
+    struct output *o = wm.focus_out;
+    if (!L.visible || !o || !o->font || !wm.theme)
+        return false;
+    *m = (struct osd_metrics){ .pad = o->pad > 2 ? o->pad : 2, .ascent = font_ascent(o->font),
+                               .line = font_height(o->font),
+                               .border = o->deco.border > 0 ? o->deco.border : 1 };
+    describe(v);
+    int w, h;
+    osd_size(m, v, measure, o->font, &w, &h);
+    struct rect a = o->workarea;
+    if (w > a.w)
+        w = a.w;
+    int gap = 3 * (wm.lp.gap > 0 ? wm.lp.gap : 8);
+    int pos = wm.config ? wm.config->osd_position : OSD_BOTTOM;
+    int y = pos == OSD_TOP ? a.y + gap : pos == OSD_CENTER ? a.y + (a.h - h) / 2
+                                                            : a.y + a.h - h - gap;
+    *r = (struct rect){ a.x + (a.w - w) / 2, y, w, h };
+    *font = o->font;
+    return true;
+}
+
+/* Everything that decides how the readout looks, as one string. */
+static void view_text(const struct osd_view *v, struct rect r, char *out, size_t len)
+{
+    snprintf(out, len, "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%d %d %d\x1f%d %d %d %d", v->tag,
+             v->line1 ? v->line1 : "", v->line2 ? v->line2 : "", v->value ? v->value : "",
+             v->badge ? v->badge : "", v->max, v->level, v->dark, r.x, r.y, r.w, r.h);
+}
+
+static char shown_text[1024];   /* view_text() of the last drawing */
+
+/* While shown, re-read what isn't pushed to us (backlight, Wi-Fi), and
+ * repaint only the readout, only when it changed. */
 static void poll_cb(void *data)
 {
-    comp_schedule();
+    struct osd_view v;
+    struct osd_metrics m;
+    struct rect r;
+    struct font *f;
+    if (!lay_out(&v, &m, &r, &f))
+        return;
+    char text[sizeof shown_text];
+    view_text(&v, r, text, sizeof text);
+    if (!strcmp(text, shown_text))
+        return;
+    /* It may have changed size: where it was and where it goes. */
+    comp_damage(L.rect.x, L.rect.y, L.rect.w, L.rect.h);
+    comp_damage(r.x, r.y, r.w, r.h);
 }
 
 static void show(enum kind k)
@@ -305,8 +358,10 @@ static void show(enum kind k)
     int ms = wm.config ? wm.config->osd_timeout_ms : 1500;
     if (L.hide)
         loop_timer_arm(L.hide, (uint64_t)ms, 0);
-    if (L.poll && (k == K_BRT || k == K_WIFI))
-        loop_timer_arm(L.poll, 50, 50);
+    /* Only the backlight and the radio need watching; another readout
+     * taking over stops the poll. */
+    if (L.poll)
+        loop_timer_arm(L.poll, k == K_BRT || k == K_WIFI ? 50 : 0, 50);
     comp_schedule();
 }
 
@@ -325,34 +380,16 @@ void laptop_osd_message(const char *tag, const char *line1, const char *line2,
     show(K_MSG);
 }
 
-static int measure(void *ctx, const char *s)
-{
-    return text_width(ctx, s);
-}
-
 const struct deco *laptop_osd_ops(struct font **font)
 {
-    struct output *o = wm.focus_out;
-    if (!L.visible || !o || !o->font || !wm.theme)
-        return NULL;
-    struct osd_metrics m = { .pad = o->pad > 2 ? o->pad : 2, .ascent = font_ascent(o->font),
-                             .line = font_height(o->font),
-                             .border = o->deco.border > 0 ? o->deco.border : 1 };
     struct osd_view v;
-    describe(&v);
-    int w, h;
-    osd_size(&m, &v, measure, o->font, &w, &h);
-    struct rect a = o->workarea;
-    if (w > a.w)
-        w = a.w;
-    int gap = 3 * (wm.lp.gap > 0 ? wm.lp.gap : 8);
-    int pos = wm.config ? wm.config->osd_position : OSD_BOTTOM;
-    int y = pos == OSD_TOP ? a.y + gap : pos == OSD_CENTER ? a.y + (a.h - h) / 2
-                                                            : a.y + a.h - h - gap;
-    struct rect r = { a.x + (a.w - w) / 2, y, w, h };
+    struct osd_metrics m;
+    struct rect r;
+    if (!lay_out(&v, &m, &r, font))
+        return NULL;
     L.rect = r;
-    osd_build(&L.ops, wm.theme, &m, r, &v, measure, o->font);
-    *font = o->font;
+    view_text(&v, r, shown_text, sizeof shown_text);
+    osd_build(&L.ops, wm.theme, &m, r, &v, measure, *font);
     return &L.ops;
 }
 

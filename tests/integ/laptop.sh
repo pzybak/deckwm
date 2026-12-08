@@ -152,6 +152,37 @@ if [ "$have_pulse" = 1 ]; then
     done
 fi
 
+# Issue #8: the backlight readout is repainted only when what it shows
+# changes, and only its own area.
+asks() { $DECKWM_MSG get_diag | grep -o "\"$1\":[0-9]*" | cut -d: -f2; }
+printf 'effects no\nbar seconds no\nosd timeout 5000\n' >"$DECKWM_TEST_TMP/cfg"
+cmd reload
+cmd osd brightness
+shown || fail "no brightness readout"
+sleep 0.2
+a0=$(asks laptop.c)
+sleep 0.5
+# Before the fix: a whole redraw every 50 ms (about 10 here).
+expect_eq "$(asks laptop.c)" "$a0" "readout repainted while the backlight held still"
+p0=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
+printf '700\n' >"$BL/intel_backlight/brightness"
+tries=0
+while [ "$(asks laptop.c)" = "$a0" ] && [ $tries -lt 20 ]; do sleep 0.05; tries=$((tries + 1)); done
+[ "$(asks laptop.c)" != "$a0" ] || fail "readout not repainted when the backlight changed"
+sleep 0.2
+p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
+[ "$p1" -gt "$p0" ] || fail "the readout's change was not a partial redraw ($p0 -> $p1)"
+expect_eq "$(o value)" 70% "new backlight value"
+same=0
+for try in 1 2 3; do
+    "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm"
+    cmd screenshot "$DECKWM_TEST_TMP/whole.ppm"
+    cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" && { same=1; break; }
+    sleep 0.3
+done
+[ "$same" = 1 ] || fail "readout: the screen differs from a whole redraw"
+expect_eq "$(o visible)" true "still shown"
+
 # Readout at the top when configured; bad arguments are refused.
 printf 'effects no\nosd position top\nosd timeout 600\n' >"$DECKWM_TEST_TMP/cfg"
 cmd reload

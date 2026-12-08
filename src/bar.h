@@ -66,6 +66,16 @@ int bar_wifi_level(const struct status *st);
 bool bar_field_text(enum bar_field f, const struct bar_input *in, char *label, size_t llen,
                     char *value, size_t vlen);
 
+/* Where two builds of the same bar (side, rect r) look different: a
+ * strip across the bar covering every operation that changed, with a pad
+ * of slack for glyphs that reach past their advance. False (and *out
+ * untouched) if they draw the same. */
+bool bar_changed_area(const struct deco *old, const struct deco *cur, const struct bar_metrics *m,
+                      enum bar_side side, struct rect r, deco_measure_fn measure, void *mctx,
+                      struct rect *out);
+/* The status readings (CPU through brightness) as the bar shows them, in
+ * one string: if it is the same as before, those fields look the same. */
+void bar_status_text(const struct status *st, char *out, size_t len);
 bool bar_field_from_name(const char *s, enum bar_field *out);
 bool bar_side_from_name(const char *s, enum bar_side *out);
 

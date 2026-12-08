@@ -79,3 +79,49 @@ expect_eq "$(o outputs.1.workarea.x)" 1920 "side bar space given back"
 
 kill "$i2_pid"
 stop_wm
+
+# Issue #2: the bar is repainted only when what it shows changes. With
+# `bar seconds no` and readings that hold still, nothing asks for one.
+asks() { $DECKWM_MSG get_diag | grep -o "\"$1\":[0-9]*" | cut -d: -f2; }
+SYS="$DECKWM_TEST_TMP/sys"
+put() { mkdir -p "$(dirname "$SYS$1")"; printf '%s\n' "$2" >"$SYS$1"; }
+put /sys/class/power_supply/BAT0/type Battery
+put /sys/class/power_supply/BAT0/status Discharging
+put /sys/class/power_supply/BAT0/energy_now 37000000
+put /sys/class/power_supply/BAT0/energy_full 50000000
+put /proc/stat "cpu 1 1 1 1"
+put /proc/meminfo "MemTotal: 16000000 kB"
+export DECKWM_SYSROOT="$SYS"
+printf 'bar position top\nbar seconds no\neffects no\n' >"$DECKWM_TEST_TMP/cfg"
+start_wm -c "$DECKWM_TEST_TMP/cfg"
+# Issue #3 too: an idle window's frame readings hold still, so its header
+# isn't repainted either. Its readings settle after two samples.
+spawn_client idle
+sleep 5
+a0=$(asks wm.c)
+sleep 4.5
+a1=$(asks wm.c)
+# Before the fix: every second, every status sample and the frame every
+# stats sample (about 8). A minute can turn over meanwhile.
+[ $((${a1:-0} - ${a0:-0})) -le 1 ] || fail "bar or frame repainted while nothing changed ($a0 -> $a1)"
+# A new reading shows by the next sample, as a partial redraw that looks
+# the same as a whole one.
+p0=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
+put /sys/class/power_supply/BAT0/energy_now 20000000
+tries=0
+while [ "$(asks wm.c)" = "$a1" ] && [ $tries -lt 60 ]; do sleep 0.05; tries=$((tries + 1)); done
+[ "$(asks wm.c)" != "$a1" ] || fail "bar not repainted for a new battery reading"
+sleep 0.2
+p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
+[ "$p1" -gt "$p0" ] || fail "the new reading was not a partial redraw ($p0 -> $p1)"
+expect_eq "$($DECKWM_MSG -f battery.percent get_status)" 40 "battery reading"
+same=0
+for try in 1 2 3; do
+    "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm"
+    cmd screenshot "$DECKWM_TEST_TMP/whole.ppm"
+    cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" && { same=1; break; }
+    sleep 0.4
+done
+[ "$same" = 1 ] || fail "bar: the screen differs from a whole redraw"
+kill "$idle_PID"
+stop_wm

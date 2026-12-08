@@ -198,6 +198,73 @@ TEST(stacked_side_bar)
     deco_free(&d);
 }
 
+/* Issue #2: only what changed is repainted, nothing if nothing did. */
+TEST(changed_area)
+{
+    struct bar_input in = input();
+    st = (struct status){ .temp_c = -1, .backlight_percent = -1 };
+    st.bat = (struct battery){ .present = true, .percent = 74, .state = BAT_DISCHARGING,
+                               .minutes_left = 192 };
+    struct bar_fields f = { { BF_GRID, BF_CPU, BF_BATTERY, BF_CLOCK }, 4 };
+    struct rect r = { 0, 0, 1920, 33 };
+    struct deco a = { 0 }, b = { 0 };
+    int tx, ty;
+    struct rect area = { -1, -1, -1, -1 };
+    bar_build(&a, t, &M, BAR_TOP, r, &f, &in, measure, NULL, &tx, &ty);
+    bar_build(&b, t, &M, BAR_TOP, r, &f, &in, measure, NULL, &tx, &ty);
+    CHECK(!bar_changed_area(&a, &b, &M, BAR_TOP, r, measure, NULL, &area));
+    CHECK_EQ_INT(area.x, -1);
+    /* One second later: the last digit only, across the bar's height. */
+    in.now = 1;
+    bar_build(&b, t, &M, BAR_TOP, r, &f, &in, measure, NULL, &tx, &ty);
+    CHECK(bar_changed_area(&a, &b, &M, BAR_TOP, r, measure, NULL, &area));
+    const struct deco_op *clock = find(&b, "00:00:01");
+    CHECK(clock && area.x <= clock->r.x && area.x + area.w >= clock->r.x + 80);
+    CHECK(area.w < 120);
+    CHECK_EQ_INT(area.y, 0);
+    CHECK_EQ_INT(area.h, 33);
+    /* A wider battery reading moves everything right-aligned left of it. */
+    st.bat.minutes_left = 12 * 60;
+    deco_free(&a);
+    bar_build(&a, t, &M, BAR_TOP, r, &f, &in, measure, NULL, &tx, &ty);
+    CHECK(bar_changed_area(&b, &a, &M, BAR_TOP, r, measure, NULL, &area));
+    const struct deco_op *cpu = find(&b, "CPU");
+    CHECK(cpu && area.x <= cpu->r.x - 10);
+    CHECK(area.x + area.w <= 1920 && area.x > 200); /* not the grid */
+    /* Side bar: a strip across it. */
+    struct rect s = { 0, 0, 57, 1080 };
+    bar_build(&a, t, &M, BAR_LEFT, s, &f, &in, measure, NULL, &tx, &ty);
+    in.now = 2;
+    bar_build(&b, t, &M, BAR_LEFT, s, &f, &in, measure, NULL, &tx, &ty);
+    CHECK(bar_changed_area(&a, &b, &M, BAR_LEFT, s, measure, NULL, &area));
+    const struct deco_op *secs = find(&b, ":02");
+    CHECK(secs && area.y <= secs->r.y - M.ascent && area.y + area.h >= secs->r.y);
+    CHECK_EQ_INT(area.x, 0);
+    CHECK_EQ_INT(area.w, 57);
+    CHECK(area.h < 3 * M.line);
+    deco_free(&a);
+    deco_free(&b);
+}
+
+TEST(status_text)
+{
+    struct status s1 = { .temp_c = -1, .backlight_percent = -1, .cpu_percent = 12.2 };
+    struct status s2 = s1;
+    char a[2048], b[2048];
+    bar_status_text(&s1, a, sizeof a);
+    /* Rounds to the same "12%": the bar looks the same. */
+    s2.cpu_percent = 11.9;
+    bar_status_text(&s2, b, sizeof b);
+    CHECK_EQ_STR(a, b);
+    s2.cpu_percent = 13.0;
+    bar_status_text(&s2, b, sizeof b);
+    CHECK(strcmp(a, b) != 0);
+    s2 = s1;
+    s2.bat = (struct battery){ .present = true, .percent = 50, .state = BAT_FULL };
+    bar_status_text(&s2, b, sizeof b);
+    CHECK(strcmp(a, b) != 0);
+}
+
 TEST(config_directives)
 {
     struct config *c = config_load_string("", "t");
@@ -229,6 +296,8 @@ int main(void)
     RUN(field_text);
     RUN(horizontal_layout);
     RUN(stacked_side_bar);
+    RUN(changed_area);
+    RUN(status_text);
     RUN(config_directives);
     theme_free(t);
     return test_summary();
