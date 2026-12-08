@@ -437,7 +437,9 @@ static void fmt_number(struct buf *out, double v)
 {
     if (!isfinite(v)) {
         buf_puts(out, "null");
-    } else if (v == (double)(int64_t)v && fabs(v) < 9e15) {
+    } else if (fabs(v) < 9e15 && v == (double)(int64_t)v) {
+        /* The range check comes first: casting a double outside int64_t's
+         * range is undefined behaviour. */
         buf_printf(out, "%lld", (long long)v);
     } else {
         buf_printf(out, "%.17g", v);
