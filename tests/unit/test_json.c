@@ -91,6 +91,20 @@ TEST(writer_roundtrip)
     buf_free(&b2);
 }
 
+/* Issue #18: numbers outside int64_t's range used to be cast before the
+ * range check (undefined behaviour, caught by UBSan in the asan build). */
+TEST(dumps_huge_numbers)
+{
+    const char *in = "[1e19,-1e19,42,9e15]";
+    struct json *j = json_parse(in, strlen(in), NULL, NULL);
+    CHECK(j != NULL);
+    struct buf b = BUF_INIT;
+    json_dump(&b, j);
+    CHECK_EQ_STR(b.data, "[1e+19,-1e+19,42,9000000000000000]");
+    json_free(j);
+    buf_free(&b);
+}
+
 int main(void)
 {
     RUN(parses_scalars);
@@ -99,5 +113,6 @@ int main(void)
     RUN(rejects_bad_input);
     RUN(rejects_deep_nesting);
     RUN(writer_roundtrip);
+    RUN(dumps_huge_numbers);
     return test_summary();
 }

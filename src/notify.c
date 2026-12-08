@@ -191,11 +191,13 @@ bool notify_remove(struct notify_list *l, uint32_t id)
 size_t notify_expire(struct notify_list *l, uint64_t now, uint32_t *out, size_t max)
 {
     size_t n = 0;
-    for (size_t i = 0; i < l->nshown;) {
+    /* Stop when out is full: the caller reports every id it gets (the
+     * NotificationClosed signal), so a card removed without its id would
+     * leave a client waiting forever. The rest go on the next call. */
+    for (size_t i = 0; i < l->nshown && n < max;) {
         struct notif *c = &l->shown[i];
         if (!c->paused && c->deadline && c->deadline <= now) {
-            if (n < max)
-                out[n++] = c->id;
+            out[n++] = c->id;
             notify_remove(l, c->id);
             continue;
         }
@@ -224,6 +226,29 @@ uint64_t notify_next_deadline(const struct notify_list *l)
         const struct notif *c = &l->shown[i];
         if (!c->paused && c->deadline && (!best || c->deadline < best))
             best = c->deadline;
+    }
+    return best;
+}
+
+uint64_t notify_next_change(const struct notify_list *l, uint64_t now)
+{
+    uint64_t best = 0;
+    for (size_t i = 0; i < l->nshown; i++) {
+        const struct notif *c = &l->shown[i];
+        if (c->paused || !c->deadline)
+            continue;
+        uint64_t t;
+        if (c->deadline <= now)
+            t = now;
+        else if (i < NOTIFY_VISIBLE)
+            /* The header shows ceil(left / 1000) seconds; it drops by one
+             * when `left` reaches the next lower multiple of 1000. */
+            t = now + (c->deadline - now - 1) % 1000 + 1;
+        else
+            /* Not drawn (behind "+N more"): only its expiry matters. */
+            t = c->deadline;
+        if (!best || t < best)
+            best = t;
     }
     return best;
 }

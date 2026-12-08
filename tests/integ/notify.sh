@@ -37,6 +37,31 @@ expect_eq "$(n shown.0.body)" "job is on & on" "markup removed"
 expect_eq "$(n shown.0.app)" signal "app name"
 expect_eq "$(answer t1)" "closed 1" "expired"
 expect_eq "$(count)" 0 "gone after its timeout"
+# Issue #7: redraws asked for by notifyd.c. A card that stays asks for
+# none while nothing changes; a counting one about once a second.
+asks() {
+    v=$($DECKWM_MSG -f compositor.redraws.by get_diag |
+        sed -n 's/.*"notifyd\.c": *\([0-9]*\).*/\1/p')
+    echo "${v:-0}"
+}
+send --summary "stays put" --timeout 0 >/dev/null
+shown_is 1 || fail "no card that stays"
+sleep 0.3
+a0=$(asks)
+sleep 1.5
+a1=$(asks)
+expect_eq "$a1" "$a0" "no redraws for a card that stays"
+cmd notify dismiss-all
+shown_is 0
+send --summary "counting" --timeout 4000 >/dev/null
+shown_is 1 || fail "no counting card"
+a0=$(asks)
+sleep 2
+a1=$(asks)
+[ $((a1 - a0)) -ge 1 ] && [ $((a1 - a0)) -le 4 ] ||
+    fail "a counting card asked for $((a1 - a0)) redraws in 2 s (want 1-4)"
+cmd notify dismiss-all
+shown_is 0
 
 # Clicking the card runs its default action.
 waiter t2 --summary "open me" --action default:Open --timeout 0
