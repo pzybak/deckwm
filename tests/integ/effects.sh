@@ -234,10 +234,35 @@ if command -v xterm >/dev/null; then
     p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
     [ "$p1" -gt "$p0" ] || fail "no partial redraws while a window changes ($p0 -> $p1)"
     sleep 1.5   # the output has stopped
-    "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm"
-    cmd screenshot "$DECKWM_TEST_TMP/whole.ppm"
-    cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" ||
-        fail "partial redraws left the screen different from a whole redraw"
+    # The screen must match a whole redraw. A stats sample can land between
+    # the two captures, so a difference must survive three tries.
+    same() {
+        for try in 1 2 3; do
+            "$DECKWM_TESTCLIENT" --grab-root "$DECKWM_TEST_TMP/screen.ppm"
+            cmd screenshot "$DECKWM_TEST_TMP/whole.ppm"
+            cmp -s "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" && return 0
+            sleep 0.4
+        done
+        [ -n "${DECKWM_TEST_KEEP:-}" ] &&
+            cp "$DECKWM_TEST_TMP/screen.ppm" "$DECKWM_TEST_TMP/whole.ppm" "$DECKWM_TEST_KEEP"
+        fail "$1: the screen differs from a whole redraw"
+    }
+    same "partial redraws"
+    # Issue #1: the console (and map) over a changing window stay drawn
+    # through partial redraws.
+    for ov in console map; do
+        xterm -fa Monospace -fs 10 -e sh -c \
+            'i=0; while [ $i -lt 40 ]; do i=$((i + 1)); echo "more $i"; sleep 0.04; done; sleep 600' &
+        sleep 0.5
+        cmd "$ov"
+        p0=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
+        sleep 2.5
+        p1=$($DECKWM_MSG -f compositor.redraws.partial get_diag)
+        [ "$p1" -gt "$p0" ] || fail "no partial redraws under the $ov"
+        same "$ov open over a changing window"
+        xdotool key Escape
+        sleep 0.3
+    done
     pkill -x xterm
     stop_wm
 fi

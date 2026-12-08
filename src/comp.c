@@ -731,7 +731,7 @@ static bool egl_setup(void)
     eglSwapInterval(comp.dpy, 1);
     /* For partial redraws: how old the back buffer is, and telling the
      * server what changed. */
-    comp.buffer_age = has_ext(exts, "EGL_EXT_buffer_age");
+    comp.buffer_age = has_ext(exts, "EGL_EXT_buffer_age") && !getenv("DECKWM_NO_BUFFER_AGE");
     if (has_ext(exts, "EGL_KHR_swap_buffers_with_damage"))
         comp.swap_damage = (PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC)eglGetProcAddress(
             "eglSwapBuffersWithDamageKHR");
@@ -1322,11 +1322,15 @@ static void scissor(struct rect r)
 /* End a scissor(): back to the frame's area, or no limit. */
 static void scissor_off(void)
 {
-    if (comp.clipping)
+    if (comp.clipping) {
+        /* The test must be on, or a partial frame clears and draws past
+         * its area (and overlays drawn with scissor() vanish elsewhere). */
+        glEnable(GL_SCISSOR_TEST);
         glScissor(comp.clip.x, comp.sh - (comp.clip.y + comp.clip.h), comp.clip.w,
                   comp.clip.h);
-    else
+    } else {
         glDisable(GL_SCISSOR_TEST);
+    }
 }
 
 static bool fbo_ensure(struct fbo *f, int w, int h)
