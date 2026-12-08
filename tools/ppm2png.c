@@ -39,6 +39,9 @@ int main(int argc, char **argv)
     png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
     png_infop info = png_create_info_struct(p);
     png_init_io(p, out);
+    /* Smallest files: screenshots are kept in the repository. */
+    png_set_compression_level(p, 9);
+    png_set_filter(p, PNG_FILTER_TYPE_BASE, PNG_ALL_FILTERS);
     png_set_IHDR(p, info, (png_uint_32)cw, (png_uint_32)ch, 8, PNG_COLOR_TYPE_RGB,
                  PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
     png_write_info(p, info);
