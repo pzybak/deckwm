@@ -82,7 +82,11 @@ The deck console: find apps and open windows; start with
 .B :
 for deckwm commands,
 .B !
-for shell commands.
+for shell commands, which run with your login shell
+.RB ( $SHELL ;
+config
+.B exec
+lines use /bin/sh).
 .TP
 .BR $mod+g ", " $mod+Shift+g
 The grid map; a live map as a window.

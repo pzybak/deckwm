@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,27 @@ pid_t spawn_shell(const char *cmd)
     pid_t pid = do_spawn("/bin/sh", argv, cmd);
     if (pid > 0)
         log_debug("exec [%d] %s", (int)pid, cmd);
+    return pid;
+}
+
+const char *spawn_user_shell(void)
+{
+    const char *s = getenv("SHELL");
+    if (s && s[0] == '/' && access(s, X_OK) == 0)
+        return s;
+    struct passwd *pw = getpwuid(getuid());
+    if (pw && pw->pw_shell && pw->pw_shell[0] == '/' && access(pw->pw_shell, X_OK) == 0)
+        return pw->pw_shell;
+    return "/bin/sh";
+}
+
+pid_t spawn_user_shell_cmd(const char *cmd)
+{
+    const char *sh = spawn_user_shell();
+    char *argv[] = { (char *)sh, "-c", (char *)cmd, NULL };
+    pid_t pid = do_spawn(sh, argv, cmd);
+    if (pid > 0)
+        log_debug("exec [%d] %s -c %s", (int)pid, sh, cmd);
     return pid;
 }
 
