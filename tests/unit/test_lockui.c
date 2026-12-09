@@ -5,6 +5,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int measure(void *ctx, const char *s)
 {
@@ -57,17 +58,30 @@ static const struct deco_op *find(const struct deco *d, const char *s)
 
 TEST(prompt)
 {
+    setenv("TZ", "UTC0", 1); /* now = 60 is Thursday January 01 */
+    tzset();
     struct theme *t = theme();
     struct lock_metrics m = { .pad = 6, .border = 1, .ascent = 12, .line = 16,
                               .big_ascent = 120, .big_line = 160 };
-    struct lock_view v = { .prompt = true, .user = "case", .host = "ono-sendai",
-                           .since = 0, .now = 60, .status = "BAT 74%", .layout = "us",
-                           .label = "password", .caps = true, .empty = false, .cells = 0x2d,
-                           .failures = 2, .last_failure = 30 };
+    struct lock_view v = { .prompt = true, .user = "case", .now = 60, .status = "BAT 74%",
+                           .layout = "us", .label = "password", .caps = true, .empty = false,
+                           .cells = 0x2d, .failures = 2, .last_failure = 30 };
     struct deco s = { 0 }, b = { 0 };
     struct rect r = { 0, 0, 1920, 1080 };
     lock_build(&s, &b, t, &m, r, &v, measure, NULL, measure_big, NULL);
-    CHECK(find(&s, "case@ono-sendai") != NULL);
+    /* Top line: LOCKED alone, no lock time or user@host; no key hints. */
+    const struct deco_op *locked = find(&s, "LOCKED");
+    CHECK(locked != NULL);
+    for (size_t i = 0; i < s.n; i++)
+        if (s.ops[i].type == DOP_TEXT && locked && s.ops[i].r.y == locked->r.y &&
+            &s.ops[i] != locked)
+            CHECK(!strcmp(deco_text(&s, &s.ops[i]), "BAT 74%"));
+    CHECK(find(&s, "case") != NULL); /* the user block on the box */
+    CHECK(find(&s, "THURSDAY JANUARY 01") != NULL);
+    for (size_t i = 0; i < s.n; i++)
+        if (s.ops[i].type == DOP_TEXT)
+            CHECK(!strstr(deco_text(&s, &s.ops[i]), "layout") &&
+                  !strstr(deco_text(&s, &s.ops[i]), "esc"));
     CHECK(find(&s, "BAT 74%") != NULL);
     CHECK(find(&s, "CAPS LOCK") != NULL);
     CHECK(find(&s, "2 failed tries") != NULL);
@@ -98,11 +112,13 @@ TEST(prompt)
     const struct deco_op *msg = find(&s, "wrong password");
     CHECK(msg && msg->color == t->bar_bg);
     CHECK(find(&s, "CAPS LOCK") == NULL);
-    /* The idle screen: no user, no host. */
+    /* The idle screen: no user, LOCKED and the status only. */
     v.prompt = false;
     lock_build(&s, &b, t, &m, r, &v, measure, NULL, measure_big, NULL);
     CHECK(find(&s, "case") == NULL);
     CHECK(find(&s, "LOCKED") != NULL);
+    CHECK(find(&s, "any key") == NULL);
+    CHECK(find(&s, "BAT 74%") != NULL);
     deco_free(&s);
     deco_free(&b);
     theme_free(t);

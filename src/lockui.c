@@ -128,8 +128,8 @@ static void idle_screen(struct deco *small, struct deco *big, const struct theme
     int cw = measure_big(mctx_big, clock);
     int cx = r.x + (r.w - cw) / 2 + v->drift_x, cy = r.y + r.h / 2 + v->drift_y;
     text(big, clock, cx, cy, cw + 1, t->bar_label);
-    snprintf(line, sizeof line, "LOCKED%s%s%sany key", t->separator,
-             v->status && *v->status ? v->status : "", v->status && *v->status ? t->separator : "");
+    snprintf(line, sizeof line, "LOCKED%s%s", v->status && *v->status ? t->separator : "",
+             v->status && *v->status ? v->status : "");
     int lw = measure(mctx, line);
     text(small, line, r.x + (r.w - lw) / 2 + v->drift_x,
          cy + m->big_line - m->big_ascent + m->pad * 2 + m->ascent, lw + 1, t->bar_label);
@@ -151,18 +151,12 @@ void lock_build(struct deco *small, struct deco *big, const struct theme *t,
     uint32_t bg = t->bar_bg, fg = t->bar_text, dim = t->bar_label;
     int pad = m->pad, b = m->border, line = m->line;
     const char *sep = t->separator;
-    char tmp[256], since[16];
+    char tmp[256];
 
-    /* Top line: locked since, who and where; the status on the right. */
+    /* Top line: LOCKED; the status on the right. */
     int ty = r.y + 2 * pad + m->ascent;
-    clock_text(since, sizeof since, "%H:%M", v->since);
-    int x = r.x + 2 * pad;
-    int w1 = measure(mctx, "LOCKED ");
-    text(small, "LOCKED ", x, ty, w1 + 1, dim);
-    int w2 = measure(mctx, since);
-    text(small, since, x + w1, ty, w2 + 1, fg);
-    snprintf(tmp, sizeof tmp, "%s%s@%s", sep, v->user ? v->user : "?", v->host ? v->host : "?");
-    text(small, tmp, x + w1 + w2, ty, r.w / 2, dim);
+    int w1 = measure(mctx, "LOCKED");
+    text(small, "LOCKED", r.x + 2 * pad, ty, w1 + 1, dim);
     if (v->status && *v->status) {
         int sw = measure(mctx, v->status);
         text(small, v->status, r.x + r.w - 2 * pad - sw, ty, sw + 1, dim);
@@ -171,7 +165,7 @@ void lock_build(struct deco *small, struct deco *big, const struct theme *t,
     /* The clock and the date. */
     char clock[16], date[64];
     clock_text(clock, sizeof clock, "%H:%M", v->now);
-    clock_text(date, sizeof date, "%A %d %B", v->now);
+    clock_text(date, sizeof date, "%A %B %d", v->now);
     upper(date);
     int cw = measure_big(mctx_big, clock);
     int cbase = r.y + r.h * 3 / 10 + m->big_ascent / 2;
@@ -250,22 +244,12 @@ void lock_build(struct deco *small, struct deco *big, const struct theme *t,
     }
     y += lh;
 
-    /* Line 4: failed tries; the keys on the right, shortened if both
-     * don't fit. */
-    char fails[96] = "", keys[96];
+    /* Line 4: failed tries. */
     if (v->failures > 0) {
-        char last[16];
+        char last[16], fails[96];
         clock_text(last, sizeof last, "%H:%M", v->last_failure);
         snprintf(fails, sizeof fails, "%d failed tr%s%slast %s", v->failures,
                  v->failures == 1 ? "y" : "ies", sep, last);
+        text(small, fails, tx, y + base_off, tw, dim);
     }
-    int fw = *fails ? measure(mctx, fails) + 2 * pad : 0;
-    snprintf(keys, sizeof keys, "^U clear%s^S layout%sesc", sep, sep);
-    if (fw + measure(mctx, keys) > tw)
-        snprintf(keys, sizeof keys, "^S layout");
-    if (fw + measure(mctx, keys) > tw)
-        keys[0] = '\0';
-    text(small, fails, tx, y + base_off, tw, dim);
-    int kw = measure(mctx, keys);
-    text(small, keys, tx + tw - kw, y + base_off, kw + 1, dim);
 }
