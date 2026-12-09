@@ -36,6 +36,16 @@ app probe "Probe App" "$DECKWM_TESTCLIENT --class ProbeApp --title probe"
 app hidden "Hidden App" "true" "NoDisplay=true"
 app web "Web Browser" "$DECKWM_TESTCLIENT --class Web" "Keywords=internet;surf;"
 
+# `!` commands run with the user's $SHELL: a stand-in that records each run.
+mkdir -p "$DECKWM_TEST_TMP/shell"
+cat >"$DECKWM_TEST_TMP/shell/fakesh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$DECKWM_TEST_TMP/fakesh.log"
+exec /bin/sh "\$@"
+EOF
+chmod +x "$DECKWM_TEST_TMP/shell/fakesh"
+export SHELL="$DECKWM_TEST_TMP/shell/fakesh"
+
 printf 'effects no\nbindsym Mod4+d console\n' >"$DECKWM_TEST_TMP/cfg"
 start_wm -c "$DECKWM_TEST_TMP/cfg"
 spawn_client a --class Notes --title "alpha notes"
@@ -127,12 +137,15 @@ c error | grep -q . || fail "no error for a bad command"
 xdotool key Escape
 closed
 
-# --- `!` shell commands, kept in history.
+# --- `!` shell commands, with the user's shell, kept in history.
 open_console shell
+c hint | grep -q "run with fakesh" || fail "hint doesn't name the user's shell: $(c hint)"
 type_text "touch $DECKWM_TEST_TMP/shell-ran"
 xdotool key Return
 closed || fail "! did not close"
 wait_until test -e "$DECKWM_TEST_TMP/shell-ran" || fail "shell command did not run"
+grep -qx -- "-c touch $DECKWM_TEST_TMP/shell-ran" "$DECKWM_TEST_TMP/fakesh.log" ||
+    fail "not run with \$SHELL: $(cat "$DECKWM_TEST_TMP/fakesh.log" 2>/dev/null)"
 grep -q "sh:touch" "$XDG_CACHE_HOME/deckwm/history" || fail "shell command not in history"
 
 # --- dmenu: pick, typed text, cancel.

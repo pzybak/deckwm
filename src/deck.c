@@ -726,10 +726,12 @@ static void hint(char *out, size_t len)
             snprintf(out, len, "\xe2\x86\xb5 run%stab complete%sesc", s, s);
         break;
     }
-    case M_SHELL:
-        snprintf(out, len, "\xe2\x86\xb5 run with sh%s\xe2\x87\xa7\xe2\x86\xb5 run in a terminal%s"
-                 "tab complete%sesc", s, s, s);
+    case M_SHELL: {
+        const char *sh = spawn_user_shell(), *base = strrchr(sh, '/');
+        snprintf(out, len, "\xe2\x86\xb5 run with %s%s\xe2\x87\xa7\xe2\x86\xb5 run in a terminal%s"
+                 "tab complete%sesc", base ? base + 1 : sh, s, s, s);
         break;
+    }
     case M_DMENU:
         if (d.pick_cb)
             snprintf(out, len, "\xe2\x86\xb5 pick%sesc cancel", s);
@@ -1022,11 +1024,12 @@ static const struct citem *selected(void)
 
 static void run_in_terminal(const char *cmd)
 {
-    /* The terminal stays open with the exit status, so output can be read. */
+    /* The user's shell runs the command; a small sh wrapper keeps the
+     * terminal open with the exit status, so output can be read. */
     char *argv[] = { "deckwm-terminal", "-e", "sh", "-c",
-                     "eval \"$1\"; s=$?; printf '\\n[exit %d] press Enter to close' \"$s\"; "
+                     "\"$2\" -c \"$1\"; s=$?; printf '\\n[exit %d] press Enter to close' \"$s\"; "
                      "read _",
-                     "sh", (char *)cmd, NULL };
+                     "sh", (char *)cmd, (char *)spawn_user_shell(), NULL };
     spawn_argv(argv);
 }
 
@@ -1136,7 +1139,7 @@ static void accept(bool shift)
         if (shift)
             run_in_terminal(text);
         else
-            spawn_shell(text);
+            spawn_user_shell_cmd(text);
         return;
     }
     case M_COMMAND: {
@@ -1339,6 +1342,9 @@ void deck_dump(struct json_writer *w)
         const struct citem *it = selected();
         jw_key(w, "selected"); jw_str(w, it ? it->name : NULL);
         jw_key(w, "error"); jw_str(w, d.error);
+        char hints[256];
+        hint(hints, sizeof hints);
+        jw_key(w, "hint"); jw_str(w, hints);
         jw_key(w, "rows"); jw_int(w, d.rows);
         jw_key(w, "rect");
         jw_obj_begin(w);
