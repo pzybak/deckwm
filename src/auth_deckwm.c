@@ -4,8 +4,10 @@
  * module (PAM), whose exit status decides. Any failure here, including a
  * crash, leaves the screen locked.
  *
- * Keys: Enter sends, Backspace deletes, Ctrl+U / Ctrl+A clear, Ctrl+S
- * switches keyboard layout, Esc goes back to the idle screen. After 30 s
+ * Keys: Enter sends, Backspace deletes, Ctrl+U / Ctrl+A clear (xsecurelock
+ * sends Ctrl+U for Ctrl+Backspace), Ctrl+S switches keyboard layout
+ * (xsecurelock sends it for Ctrl+Tab), Esc goes back to the idle screen.
+ * None of these are shown on screen. After 30 s
  * without a key we go back to the idle screen too.
  */
 #include "lockhelper.h"
@@ -162,7 +164,7 @@ struct ui {
     struct lh h;
     struct lock_state st;
     struct lock_view v;
-    char user[64], host[64], layout[16], status[128], label[64], message[160];
+    char user[64], layout[16], status[128], label[64], message[160];
 };
 
 static void debug_dump(const struct ui *u)
@@ -230,12 +232,10 @@ int main(int argc, char **argv)
     lock_state_read(&u.st);
     const char *user = getenv("USER");
     snprintf(u.user, sizeof u.user, "%s", user && *user ? user : "user");
-    gethostname(u.host, sizeof u.host - 1);
     lh_status(u.status, sizeof u.status, u.h.theme, u.st.missed);
     snprintf(u.label, sizeof u.label, "password");
-    u.v = (struct lock_view){ .prompt = true, .user = u.user, .host = u.host,
-                              .since = u.st.since ? u.st.since : (long)time(NULL),
-                              .status = u.status, .layout = u.layout, .label = u.label };
+    u.v = (struct lock_view){ .prompt = true, .user = u.user, .status = u.status,
+                              .layout = u.layout, .label = u.label };
     int to = -1, from = -1;
     pid_t proto = start_authproto(&to, &from);
     if (proto < 0) {

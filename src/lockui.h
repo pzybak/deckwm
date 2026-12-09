@@ -17,8 +17,8 @@
 
 struct lock_view {
     bool prompt;                /* password screen; else the idle screen */
-    const char *user, *host;
-    long since, now;            /* time_t: locked at, and now */
+    const char *user;
+    long now;                   /* time_t */
     const char *status;         /* "BAT 74% ▼3h12 ░ MSG 2", may be "" */
     const char *layout;         /* keyboard layout, "us" */
     const char *label;          /* "password" (or what PAM asks) */
