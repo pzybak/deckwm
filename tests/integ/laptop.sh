@@ -272,6 +272,25 @@ expect_eq "$(grep -c "logind won't set the brightness" "$DECKWM_TEST_TMP/deckwm.
     "refusal logged once"
 expect_eq "$(grep -c "brightness denied" "$DECKWM_TEST_TMP/logind.out")" 1 \
     "logind not asked again"
+# --- The laptop keys still work while the console, the map or :diag
+# has the keyboard, and leave it open.
+printf 'bindsym XF86MonBrightnessUp brightness up 5\n' >>"$DECKWM_TEST_TMP/cfg"
+cmd reload
+sleep 0.3
+for over in console:console.open:true map:map.open:true diag:boot.mode:diag; do
+    name=${over%%:*} rest=${over#*:} field=${rest%%:*} want=${rest#*:}
+    : >"$DECKWM_TEST_TMP/brightnessctl.args"
+    cmd "$name"
+    wait_until sh -c "[ \"\$($DECKWM_MSG -f $field get_diag)\" = $want ]" ||
+        fail "$name did not open"
+    xdotool key XF86MonBrightnessUp
+    wait_until grep -q -- "set 5%+" "$DECKWM_TEST_TMP/brightnessctl.args" ||
+        fail "brightness key did nothing over the $name"
+    expect_eq "$($DECKWM_MSG -f "$field" get_diag)" "$want" "$name still open after the key"
+    xdotool key Escape
+    wait_until sh -c "! [ \"\$($DECKWM_MSG -f $field get_diag)\" = $want ]" ||
+        fail "$name did not close"
+done
 stop_wm
 exec 7>&-
 exec 8>&-

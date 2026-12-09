@@ -566,28 +566,26 @@ const struct deco *boot_ops(struct font **font)
     host[sizeof host - 1] = '\0';
     time_t now = time(NULL);
     strftime(clock, sizeof clock, "%H:%M:%S", localtime(&now));
-    const char *disp = getenv("DISPLAY");
-    snprintf(B.title, sizeof B.title, "DECKWM %s%s%s@%s%s%s%s%s", DECKWM_VERSION, sep(), user,
-             host, sep(), disp ? disp : "?", sep(), clock);
+    snprintf(B.title, sizeof B.title, "DECKWM %s%s%s@%s%s%s", DECKWM_VERSION, sep(), user, host,
+             sep(), clock);
+    double startup_s = B.done ? B.ready_s : process_age_s();
     if (B.mode == B_DIAG) {
-        snprintf(B.foot_l, sizeof B.foot_l, "deckwm-msg get_diag has the details");
-        snprintf(B.foot_r, sizeof B.foot_r, "Esc closes");
+        B.foot_l[0] = '\0';
+        B.foot_r[0] = '\0';
     } else if (B.sticky) {
-        if (B.done)
-            snprintf(B.foot_l, sizeof B.foot_l, "up in %.1f s", B.ready_s);
-        else
-            snprintf(B.foot_l, sizeof B.foot_l, "starting %.1f s", process_age_s());
-        snprintf(B.foot_r, sizeof B.foot_r, "any key or click closes");
+        snprintf(B.foot_l, sizeof B.foot_l, "%.1f s startup", startup_s);
+        snprintf(B.foot_r, sizeof B.foot_r, "press any key to close");
     } else if (B.done) {
         long left = (long)(HIDE_AFTER_MS - (loop_now_ms() - B.done) + 999) / 1000;
-        snprintf(B.foot_l, sizeof B.foot_l, "up in %.1f s", B.ready_s);
-        snprintf(B.foot_r, sizeof B.foot_r, "hides in %ld s", left > 0 ? left : 0);
+        snprintf(B.foot_l, sizeof B.foot_l, "%.1f s startup", startup_s);
+        snprintf(B.foot_r, sizeof B.foot_r, "%ld s", left > 0 ? left : 0);
     } else {
-        snprintf(B.foot_l, sizeof B.foot_l, "starting %.1f s", process_age_s());
+        snprintf(B.foot_l, sizeof B.foot_l, "%.1f s startup", startup_s);
         B.foot_r[0] = '\0';
     }
     struct boot_view v = { .title = B.title, .checks = B.checks, .n = B.n,
-                           .foot_left = B.foot_l, .foot_right = B.foot_r[0] ? B.foot_r : NULL };
+                           .foot_left = B.foot_l[0] ? B.foot_l : NULL,
+                           .foot_right = B.foot_r[0] ? B.foot_r : NULL };
     struct boot_metrics m = { .pad = o->pad > 2 ? o->pad : 2, .ascent = font_ascent(o->font),
                               .line = font_height(o->font),
                               .border = o->deco.border > 0 ? o->deco.border : 1 };

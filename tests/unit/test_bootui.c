@@ -54,7 +54,7 @@ TEST(panel)
         { CHECK_WAIT, "profile", "1/2" },
     };
     struct boot_view v = { .title = "DECKWM 0.1.0", .checks = c, .n = 4,
-                           .foot_left = "up in 1.8 s", .foot_right = "hides in 3 s" };
+                           .foot_left = "1.8 s startup", .foot_right = "3 s" };
     struct boot_metrics m = { .pad = 6, .ascent = 14, .line = 18, .border = 1 };
     int w, h;
     bootui_size(&m, &v, measure, NULL, &w, &h);
@@ -74,8 +74,8 @@ TEST(panel)
     CHECK(find(&d, "WARN"));
     CHECK(find(&d, "OK"));
     CHECK(find(&d, ".."));
-    CHECK(find(&d, "up in 1.8 s"));
-    CHECK(find(&d, "hides in 3 s"));
+    CHECK(find(&d, "1.8 s startup"));
+    CHECK(find(&d, "3 s"));
     /* FAIL sits on an alert block, OK on none. */
     const struct deco_op *fail = find(&d, "FAIL");
     CHECK(fail && rect_at(&d, fail->r.x + 2, fail->r.y - 2, 0xff00ff));
