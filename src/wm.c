@@ -1335,11 +1335,19 @@ static void on_button_press(const xcb_button_press_event_t *ev)
     xcb_allow_events(wm.conn, XCB_ALLOW_REPLAY_POINTER, ev->time);
 }
 
+/* XF86 keys (volume, brightness, Wi-Fi, display, ...). */
+static bool is_xf86_key(const xcb_key_press_event_t *ev)
+{
+    uint32_t sym = keys_keysym(ev->detail, ev->state);
+    return (sym >= 0x1008FF00 && sym <= 0x1008FFFF) || (sym >= 0x10081000 && sym <= 0x10081FFF);
+}
+
 static void on_key(const xcb_key_press_event_t *ev, bool release)
 {
     wm.last_time = ev->time;
-    /* An open console or map has the keyboard to itself. */
-    if (deck_is_open() || gridmap_is_open() || boot_has_input()) {
+    /* An open console, map or panel has the keyboard to itself, except for
+     * the laptop's XF86 keys, which run their bindings as usual. */
+    if ((deck_is_open() || gridmap_is_open() || boot_has_input()) && !is_xf86_key(ev)) {
         if (!release && !deck_key(ev) && !gridmap_key(ev))
             boot_key(ev);
         return;
