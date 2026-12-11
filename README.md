@@ -103,7 +103,7 @@ meson compile -C build
 sudo meson install -C build
 ```
 
-dependencies: meson; libxcb (composite, damage, xfixes, shm, shape, randr, res, xkb; screensaver for idle locking); xcb-util-wm; libxkbcommon-x11; EGL and GLES 2 (Mesa); libpulse; libsystemd; freetype; harfbuzz; fontconfig; ncursesw; xsecurelock.
+dependencies: meson; libx11; libxcb (composite, damage, xfixes, shm, shape, randr, res, xkb; screensaver for idle locking); xcb-util-wm; libxkbcommon-x11; EGL and GLES 2 (Mesa); libpulse; libsystemd; freetype; harfbuzz; fontconfig; ncursesw; xsecurelock.
 
 optional: xrandr (display key), rfkill (wi-fi key), brightnessctl
 

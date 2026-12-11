@@ -41,6 +41,7 @@ sys_deps = [libpulse, libsystemd]
 gfx_deps = [
   dependency('egl'),
   dependency('glesv2'),
+  dependency('x11'),           # EGL's X11 platform; see src/xlibdpy.h
   dependency('xcb-composite'),
   dependency('xcb-damage'),
   dependency('xcb-xfixes'),
@@ -111,6 +112,7 @@ wm_src = files(
   'src/client.c',
   'src/commands.c',
   'src/comp.c',
+  'src/xlibdpy.c',
   'src/deck.c',
   'src/floating.c',
   'src/gridmap.c',

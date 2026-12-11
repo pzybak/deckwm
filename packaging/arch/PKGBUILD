@@ -16,6 +16,7 @@ depends=(
   'libxkbcommon'
   'libxkbcommon-x11'
   'libglvnd'          # EGL and GLES 2
+  'libx11'            # EGL's X11 platform (NVIDIA)
   'mesa'              # the GPU drivers behind them
   'libpulse'
   'systemd-libs'      # sd-bus: logind, notifications, screen-saver inhibit

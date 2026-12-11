@@ -90,6 +90,7 @@ if get_option('integration_tests') and xvfb.found() and xdotool.found()
     'restart',
     'outputs',
     'compositor',
+    'egl_platform',
     'status',
     'bar',
     'effects',

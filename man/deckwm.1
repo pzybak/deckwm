@@ -250,6 +250,14 @@ include the GPU's work. Slightly slower; for measuring.
 .TP
 .B DECKWM_THEME_DIR
 Another directory to look for themes in.
+.TP
+.B DECKWM_EGL_PLATFORM
+.B xcb
+or
+.B xlib
+makes the compositor open EGL only that way. By default it uses XCB,
+and switches to Xlib when only Xlib reaches the GPU (as with NVIDIA's
+driver, where XCB falls back to software rendering).
 .SH FILES
 .TP
 .I ~/.config/deckwm/config
