@@ -82,6 +82,8 @@ struct con *wm_selected_con(void);
 void wm_show_node(struct node *n);
 /* Switch keyboard focus to an output (updates wm.cur and wm.workarea). */
 void wm_set_focus_output(struct output *o);
+/* Make o the focused output, with its node's last window focused. */
+void wm_focus_output(struct output *o);
 /* Window that should get focus when node n gains it. */
 struct client *wm_node_focus_candidate(struct node *n);
 /* Move a window to another node (tiled windows go next to that node's

@@ -75,7 +75,7 @@ if get_option('integration_tests') and xvfb.found() and xdotool.found()
     lsan_env,
   ]
   # Screen sizes for tests that need something other than 1920x1080.
-  integ_sizes = { 'outputs' : '2880x1080', 'bar' : '2880x1080' }
+  integ_sizes = { 'outputs' : '2880x1080', 'pointer_output' : '2880x1080', 'bar' : '2880x1080' }
   integ_tests = [
     'start_stop',
     'another_wm',
@@ -89,6 +89,7 @@ if get_option('integration_tests') and xvfb.found() and xdotool.found()
     'floating',
     'restart',
     'outputs',
+    'pointer_output',
     'compositor',
     'egl_platform',
     'status',

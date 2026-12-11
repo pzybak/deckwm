@@ -45,7 +45,9 @@ static void usage(void)
  * way pagers and apps do, then exit.
  *   state WIN add|remove|toggle NAME   _NET_WM_STATE (NAME without prefix)
  *   active WIN [SOURCE]                _NET_ACTIVE_WINDOW (default source 1)
- *   close WIN                          _NET_CLOSE_WINDOW */
+ *   close WIN                          _NET_CLOSE_WINDOW
+ *   warp X Y                           move the pointer there (real
+ *                                      motion and crossing events) */
 static int send_message(int argc, char **argv)
 {
     if (argc < 2)
@@ -95,6 +97,15 @@ static int send_message(int argc, char **argv)
         free(mi);
         if (err) {
             fprintf(stderr, "testclient: SetMonitor failed: %u\n", err->error_code);
+            return 1;
+        }
+        return 0;
+    } else if (!strcmp(argv[0], "warp") && argc == 3) {
+        xcb_generic_error_t *err = xcb_request_check(conn,
+            xcb_warp_pointer_checked(conn, XCB_NONE, scr->root, 0, 0, 0, 0,
+                                     (int16_t)atoi(argv[1]), (int16_t)atoi(argv[2])));
+        if (err) {
+            fprintf(stderr, "testclient: WarpPointer failed: %u\n", err->error_code);
             return 1;
         }
         return 0;
