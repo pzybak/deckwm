@@ -49,8 +49,7 @@ stop_wm
 # Without focus following the mouse, moving does nothing.
 printf 'bar position none\nfocus_follows_mouse no\n' >"$DECKWM_TEST_TMP/cfg"
 start_wm -c "$DECKWM_TEST_TMP/cfg"
-mon monitor-add L 1920x1080+0+0 309x174
-mon monitor-add R 960x1080+1920+0 254x286
+# The RandR monitors outlive the first deckwm.
 wait_until sh -c "[ \"\$($DECKWM_MSG -n outputs get_outputs)\" = 2 ]" || fail "two outputs"
 warp 500 500
 warp 2400 500

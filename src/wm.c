@@ -1320,15 +1320,9 @@ static void on_enter_notify(const xcb_enter_notify_event_t *ev)
         return;
     /* Leaving a window for the bare desktop: the root sees an inferior
      * crossing. Windows get no event for that. */
-    if (ev->event == wm.root) {
-        if (ev->detail == XCB_NOTIFY_DETAIL_INFERIOR && ev->child == XCB_NONE) {
-            wm.pointer_x = ev->root_x;
-            wm.pointer_y = ev->root_y;
-            pointer_on_desktop(ev->root_x, ev->root_y);
-        }
-        return;
-    }
-    if (ev->detail == XCB_NOTIFY_DETAIL_INFERIOR)
+    bool desktop = ev->event == wm.root;
+    if (desktop ? ev->detail != XCB_NOTIFY_DETAIL_INFERIOR || ev->child != XCB_NONE
+                : ev->detail == XCB_NOTIFY_DETAIL_INFERIOR)
         return;
     /* Events carry the low 16 bits of the last request the server had
      * processed. Anything before the end of our last layout pass comes
@@ -1342,6 +1336,10 @@ static void on_enter_notify(const xcb_enter_notify_event_t *ev)
     wm.pointer_y = ev->root_y;
     if (!moved)
         return;
+    if (desktop) {
+        pointer_on_desktop(ev->root_x, ev->root_y);
+        return;
+    }
     struct client *c = client_find(ev->event);
     if (!c)
         c = client_find_frame(ev->event);
