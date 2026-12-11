@@ -85,7 +85,11 @@ Hold it and drag with the left button to move a floating window, the
 right one to resize it. Default Mod4.
 .TP
 .BR "focus_follows_mouse yes" | no
-Default yes.
+Default yes. Pointing at a window focuses it, and with several monitors
+the one under the pointer is the focused one, also over the bare
+desktop: the console, the map and new windows open there. With
+.BR no ,
+click a window or a monitor's desktop to focus it.
 .SH GRID AND MONITORS
 .TP
 .BI "grid.max " cols x rows

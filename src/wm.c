@@ -409,6 +409,19 @@ void wm_set_focus_output(struct output *o)
         wm.lp = o->lp;
 }
 
+void wm_focus_output(struct output *o)
+{
+    if (!o || !o->node)
+        return;
+    struct client *c = wm_node_focus_candidate(o->node);
+    if (c) {
+        wm_focus(c);
+    } else {
+        wm_set_focus_output(o);
+        wm_focus(NULL);
+    }
+}
+
 /* ---------- theme ---------- */
 
 static int scaled(int px, double scale)
@@ -1278,11 +1291,44 @@ static void on_client_message(const xcb_client_message_event_t *ev)
     }
 }
 
+/* The pointer is over the desktop at x,y (no window under it): its
+ * output becomes the focused one, so the console, map and new windows
+ * open where the user is looking. Not while the deck, map or boot panel
+ * has the input, or during a floating drag. */
+static void pointer_on_desktop(int x, int y)
+{
+    if (deck_is_open() || gridmap_is_open() || boot_has_input() || floating_dragging())
+        return;
+    struct output *o = output_at(x, y);
+    if (o && o != wm.focus_out)
+        wm_focus_output(o);
+}
+
+static void on_root_motion(const xcb_motion_notify_event_t *ev)
+{
+    wm.last_time = ev->time;
+    wm.pointer_x = ev->root_x;
+    wm.pointer_y = ev->root_y;
+    if (wm.focus_follows_mouse && ev->child == XCB_NONE)
+        pointer_on_desktop(ev->root_x, ev->root_y);
+}
+
 static void on_enter_notify(const xcb_enter_notify_event_t *ev)
 {
     wm.last_time = ev->time;
-    if (!wm.focus_follows_mouse || ev->mode != XCB_NOTIFY_MODE_NORMAL ||
-        ev->detail == XCB_NOTIFY_DETAIL_INFERIOR)
+    if (!wm.focus_follows_mouse || ev->mode != XCB_NOTIFY_MODE_NORMAL)
+        return;
+    /* Leaving a window for the bare desktop: the root sees an inferior
+     * crossing. Windows get no event for that. */
+    if (ev->event == wm.root) {
+        if (ev->detail == XCB_NOTIFY_DETAIL_INFERIOR && ev->child == XCB_NONE) {
+            wm.pointer_x = ev->root_x;
+            wm.pointer_y = ev->root_y;
+            pointer_on_desktop(ev->root_x, ev->root_y);
+        }
+        return;
+    }
+    if (ev->detail == XCB_NOTIFY_DETAIL_INFERIOR)
         return;
     /* Events carry the low 16 bits of the last request the server had
      * processed. Anything before the end of our last layout pass comes
@@ -1299,7 +1345,10 @@ static void on_enter_notify(const xcb_enter_notify_event_t *ev)
     struct client *c = client_find(ev->event);
     if (!c)
         c = client_find_frame(ev->event);
-    if (c && c != wm.focus && (c->node == wm.cur || c->ice) && c->visible)
+    /* A window on another output's node counts too: focusing it moves
+     * the focused output there. */
+    if (c && c != wm.focus && c->visible &&
+        (c->node == wm.cur || c->ice || (c->node && c->node->output)))
         wm_focus(c);
 }
 
@@ -1312,6 +1361,12 @@ static void on_button_press(const xcb_button_press_event_t *ev)
         if (!deck_button(ev) && !gridmap_button(ev))
             boot_button(ev);
         xcb_allow_events(wm.conn, XCB_ALLOW_ASYNC_POINTER, ev->time);
+        return;
+    }
+    /* A click on the bare desktop focuses its output. */
+    if (ev->event == wm.root) {
+        if (ev->child == XCB_NONE)
+            pointer_on_desktop(ev->root_x, ev->root_y);
         return;
     }
     struct client *c = client_find(ev->event);
@@ -1388,8 +1443,12 @@ static void handle_event(xcb_generic_event_t *ev)
     case XCB_BUTTON_PRESS: on_button_press((void *)ev); break;
     case XCB_BUTTON_RELEASE: floating_button_release((void *)ev); break;
     case XCB_MOTION_NOTIFY:
-        if (!notifyd_motion((void *)ev))
+        if (notifyd_motion((void *)ev))
+            break;
+        if (floating_dragging())
             floating_motion((void *)ev);
+        else if (((xcb_motion_notify_event_t *)ev)->event == wm.root)
+            on_root_motion((void *)ev);
         break;
     case XCB_LEAVE_NOTIFY: notifyd_leave((void *)ev); break;
     case XCB_ENTER_NOTIFY: on_enter_notify((void *)ev); break;
@@ -1587,7 +1646,10 @@ static int become_wm(void)
     uint32_t mask = XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT |
                     XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY |
                     XCB_EVENT_MASK_STRUCTURE_NOTIFY |
-                    XCB_EVENT_MASK_PROPERTY_CHANGE;
+                    XCB_EVENT_MASK_PROPERTY_CHANGE |
+                    /* Which output the pointer is on, over the bare desktop. */
+                    XCB_EVENT_MASK_ENTER_WINDOW |
+                    XCB_EVENT_MASK_POINTER_MOTION;
     xcb_generic_error_t *err = xcb_request_check(wm.conn,
         xcb_change_window_attributes_checked(wm.conn, wm.root,
                                              XCB_CW_EVENT_MASK, &mask));
@@ -1595,6 +1657,16 @@ static int become_wm(void)
         free(err);
         log_error("another window manager is already running on this display");
         return -1;
+    }
+    /* Clicks on the desktop focus its output. Only one client may take a
+     * window's button presses, so this is asked for separately: if a
+     * desktop program has them, deckwm does without. */
+    mask |= XCB_EVENT_MASK_BUTTON_PRESS;
+    err = xcb_request_check(wm.conn,
+        xcb_change_window_attributes_checked(wm.conn, wm.root, XCB_CW_EVENT_MASK, &mask));
+    if (err) {
+        free(err);
+        log_info("another program takes clicks on the desktop");
     }
     return 0;
 }

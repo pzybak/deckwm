@@ -22,6 +22,8 @@ struct ice_state {
 /* Mouse. Return true if the event started or belongs to a drag. */
 bool floating_button_press(const xcb_button_press_event_t *ev, struct client *c);
 void floating_motion(const xcb_motion_notify_event_t *ev);
+/* A move or resize holds the pointer. */
+bool floating_dragging(void);
 void floating_button_release(const xcb_button_release_event_t *ev);
 /* _NET_WM_MOVERESIZE from client-side decorated windows. */
 void floating_moveresize_request(struct client *c, const uint32_t *data);

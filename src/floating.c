@@ -80,6 +80,11 @@ bool floating_button_press(const xcb_button_press_event_t *ev, struct client *c)
     return start_drag(c, ev->root_x, ev->root_y, resize, edges);
 }
 
+bool floating_dragging(void)
+{
+    return drag.c != NULL;
+}
+
 void floating_motion(const xcb_motion_notify_event_t *ev)
 {
     struct client *c = drag.c;

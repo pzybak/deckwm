@@ -162,15 +162,8 @@ static bool c_focus(struct cmd_ctx *ctx, const struct words *w)
         }
         /* At the edge of the node, continue onto the next output. */
         struct output *o = n ? NULL : output_neighbor(wm.focus_out, dir);
-        if (o && o->node) {
-            struct client *c = wm_node_focus_candidate(o->node);
-            if (c) {
-                wm_focus(c);
-            } else {
-                wm_set_focus_output(o);
-                wm_focus(NULL);
-            }
-        }
+        if (o && o->node)
+            wm_focus_output(o);
         return true;
     }
     if (!strcmp(arg, "parent")) {
