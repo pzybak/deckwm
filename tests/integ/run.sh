@@ -22,6 +22,10 @@ mkdir -m 0700 "$XDG_RUNTIME_DIR"
 # Keep tests off the real session and system buses (logind); tests that
 # need one start their own.
 unset DBUS_SESSION_BUS_ADDRESS
+# Run from inside a deckwm session, deckwm-msg would otherwise talk to
+# the real window manager (deckwm exports its socket to everything it
+# starts) and the tests would drive it.
+unset DECKWM_SOCK DECKWM_STATE_FD
 # WSLg's Wayland socket isn't ours (xsecurelock refuses to lock with it).
 unset WAYLAND_DISPLAY
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMPDIR/no-system-bus"
@@ -29,6 +33,11 @@ export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMPDIR/no-system-bus"
 # only shows when a test asks for it (or something fails).
 # No first-run wizard unless a test asks for it.
 export DECKWM_NO_SETUP=1
+# A home of its own too: deckwm falls back to ~/.config/deckwm/config,
+# and reads ~/.cache and ~/.local/share (console history, apps).
+export HOME="$TMPDIR/home"
+mkdir "$HOME"
+unset XDG_CACHE_HOME XDG_DATA_HOME
 export XDG_CONFIG_HOME="$TMPDIR/xdg-config"
 export XDG_STATE_HOME="$TMPDIR/xdg-state"
 mkdir -p "$XDG_STATE_HOME/deckwm"

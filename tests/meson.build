@@ -58,7 +58,13 @@ pulse_test = executable('deckwm-pulse-test',
   dependencies : [dependency('libpulse')])
 
 xvfb = find_program('Xvfb', required : false)
-if get_option('integration_tests') and xvfb.found()
+# Keys and clicks are sent with xdotool; without it most tests would fail
+# for that reason alone.
+xdotool = find_program('xdotool', required : false)
+if get_option('integration_tests') and not (xvfb.found() and xdotool.found())
+  warning('integration tests skipped: they need Xvfb and xdotool')
+endif
+if get_option('integration_tests') and xvfb.found() and xdotool.found()
   integ_runner = find_program('integ/run.sh')
   integ_env = [
     'DECKWM_TESTCLIENT=' + testclient.full_path(),
