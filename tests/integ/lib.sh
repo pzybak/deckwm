@@ -14,6 +14,10 @@ fail() {
 
 # start_wm [args...]: start deckwm in the background, set WM_PID.
 start_wm() {
+    # Empty the log first: the redirection below only truncates once the
+    # background job runs, and until then wait_for_log would find the
+    # last deckwm's "started" and return before this one is up.
+    : >"$DECKWM_TEST_TMP/deckwm.log"
     "$DECKWM" --debug "$@" >"$DECKWM_TEST_TMP/deckwm.log" 2>&1 &
     WM_PID=$!
     wait_for_log "started" || fail "deckwm did not start"
