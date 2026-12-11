@@ -16,6 +16,7 @@
 #include "log.h"
 #include "loop.h"
 #include "wm.h"
+#include "xlibdpy.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -80,6 +81,7 @@ static struct {
     EGLDisplay dpy;
     EGLContext ctx;
     EGLSurface surf;
+    void *xdpy;                 /* Xlib Display: only on the Xlib platform */
     GLint max_tex;
     GLuint prog_tex, prog_solid;
     GLint u_tex_screen, u_tex_rect, u_tex_swizzle, u_tex_opaque, u_tex_alpha;
@@ -693,7 +695,37 @@ static bool has_ext(const char *list, const char *ext)
     return false;
 }
 
-static bool egl_setup(void)
+/* GL_RENDERER of a CPU rasterizer: Mesa's llvmpipe, softpipe, swrast. */
+static bool software_renderer(void)
+{
+    const char *r = (const char *)glGetString(GL_RENDERER);
+    return !r || strstr(r, "llvmpipe") || strstr(r, "softpipe") || strstr(r, "swrast");
+}
+
+/* Undo egl_open(): no display, context or surface afterwards. */
+static void egl_close(void)
+{
+    if (comp.dpy != EGL_NO_DISPLAY && comp.dpy) {
+        eglMakeCurrent(comp.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (comp.surf)
+            eglDestroySurface(comp.dpy, comp.surf);
+        if (comp.ctx)
+            eglDestroyContext(comp.dpy, comp.ctx);
+        eglTerminate(comp.dpy);
+    }
+    comp.dpy = EGL_NO_DISPLAY;
+    comp.ctx = EGL_NO_CONTEXT;
+    comp.surf = EGL_NO_SURFACE;
+    if (comp.xdpy) {
+        xlibdpy_close(comp.xdpy);
+        comp.xdpy = NULL;
+    }
+}
+
+/* An EGL display on the overlay window with a current GLES 2 context,
+ * through the XCB platform on deckwm's own connection, or (xlib) the X11
+ * platform on a connection of its own. Call egl_close() if it fails. */
+static bool egl_open(bool xlib)
 {
     PFNEGLGETPLATFORMDISPLAYEXTPROC get_display =
         (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
@@ -704,11 +736,22 @@ static bool egl_setup(void)
         log_warn("compositor: EGL lacks the platform extensions");
         return false;
     }
-    EGLint pattrs[] = { EGL_PLATFORM_XCB_SCREEN_EXT, 0, EGL_NONE };
-    comp.dpy = get_display(EGL_PLATFORM_XCB_EXT, wm.conn, pattrs);
+    const char *name = xlib ? "Xlib" : "XCB";
+    if (xlib) {
+        comp.xdpy = xlibdpy_open(wm.display_name);
+        if (!comp.xdpy) {
+            log_warn("compositor: cannot open an Xlib connection");
+            return false;
+        }
+        EGLint pattrs[] = { EGL_PLATFORM_X11_SCREEN_EXT, 0, EGL_NONE };
+        comp.dpy = get_display(EGL_PLATFORM_X11_EXT, comp.xdpy, pattrs);
+    } else {
+        EGLint pattrs[] = { EGL_PLATFORM_XCB_SCREEN_EXT, 0, EGL_NONE };
+        comp.dpy = get_display(EGL_PLATFORM_XCB_EXT, wm.conn, pattrs);
+    }
     EGLint maj, min;
     if (comp.dpy == EGL_NO_DISPLAY || !eglInitialize(comp.dpy, &maj, &min)) {
-        log_warn("compositor: cannot initialize EGL on this display");
+        log_warn("compositor: cannot initialize EGL on this display (%s)", name);
         comp.dpy = EGL_NO_DISPLAY;
         return false;
     }
@@ -741,7 +784,11 @@ static bool egl_setup(void)
         log_warn("compositor: cannot create a GLES 2 context");
         return false;
     }
-    comp.surf = create_surface(comp.dpy, cfg, &comp.overlay, NULL);
+    /* The native window is an xcb_window_t on XCB, an Xlib Window
+     * (unsigned long) on X11. */
+    unsigned long xwin = comp.overlay;
+    xcb_window_t cwin = comp.overlay;
+    comp.surf = create_surface(comp.dpy, cfg, xlib ? (void *)&xwin : (void *)&cwin, NULL);
     if (comp.surf == EGL_NO_SURFACE ||
         !eglMakeCurrent(comp.dpy, comp.surf, comp.surf, comp.ctx)) {
         log_warn("compositor: cannot draw to the overlay window (0x%x)", eglGetError());
@@ -752,12 +799,49 @@ static bool egl_setup(void)
     /* For partial redraws: how old the back buffer is, and telling the
      * server what changed. */
     comp.buffer_age = has_ext(exts, "EGL_EXT_buffer_age") && !getenv("DECKWM_NO_BUFFER_AGE");
+    comp.swap_damage = NULL;
     if (has_ext(exts, "EGL_KHR_swap_buffers_with_damage"))
         comp.swap_damage = (PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC)eglGetProcAddress(
             "eglSwapBuffersWithDamageKHR");
     else if (has_ext(exts, "EGL_EXT_swap_buffers_with_damage"))
         comp.swap_damage = (PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC)eglGetProcAddress(
             "eglSwapBuffersWithDamageEXT");
+    return true;
+}
+
+/* Open EGL on the GPU if there is one. XCB comes first: it shares
+ * deckwm's connection and works with Mesa's drivers. But libglvnd gives
+ * an XCB display to Mesa even when the GPU is NVIDIA's, and Mesa then
+ * renders on the CPU with llvmpipe, which can take several cores. So a
+ * software renderer on XCB is followed by a try on the Xlib platform,
+ * which is kept only if it has the GPU. Without a GPU (Xvfb) XCB is
+ * reopened. DECKWM_EGL_PLATFORM=xcb or xlib takes only that one. */
+static bool egl_choose(void)
+{
+    const char *force = getenv("DECKWM_EGL_PLATFORM");
+    if (force && !strcmp(force, "xcb"))
+        return egl_open(false);
+    if (force && !strcmp(force, "xlib"))
+        return egl_open(true);
+    bool xcb_ok = egl_open(false);
+    if (xcb_ok && !software_renderer())
+        return true;
+    egl_close();
+    bool xlib_ok = egl_open(true);
+    if (xlib_ok && !software_renderer()) {
+        log_info("compositor: XCB platform has no GPU; using Xlib");
+        return true;
+    }
+    if (xlib_ok && !xcb_ok)
+        return true;
+    egl_close();
+    return xcb_ok && egl_open(false);
+}
+
+static bool egl_setup(void)
+{
+    if (!egl_choose())
+        return false;
 
     comp.prog_tex = link_program(fs_tex_src);
     comp.prog_solid = link_program(fs_solid_src);
@@ -833,6 +917,9 @@ static void release_texture(struct cwin *w)
     if (w->image) {
         comp.destroy_image(comp.dpy, w->image);
         w->image = NULL;
+        /* ...and be done with it before the pixmap goes. */
+        if (comp.xdpy)
+            xlibdpy_sync(comp.xdpy);
     }
     if (w->pixmap) {
         xcb_free_pixmap(wm.conn, w->pixmap);
@@ -979,6 +1066,10 @@ static void bind_pixmap(struct cwin *w)
 {
     w->pixmap = xcb_generate_id(wm.conn);
     xcb_composite_name_window_pixmap(wm.conn, w->id, w->pixmap);
+    /* On the Xlib platform the driver asks about the pixmap on its own
+     * connection: the server must have named it first. */
+    if (comp.xdpy)
+        free(xcb_get_input_focus_reply(wm.conn, xcb_get_input_focus(wm.conn), NULL));
     EGLint attrs[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
     w->image = comp.create_image(comp.dpy, EGL_NO_CONTEXT, EGL_NATIVE_PIXMAP_KHR,
                                  (EGLClientBuffer)(uintptr_t)w->pixmap, attrs);
@@ -2436,8 +2527,8 @@ bool comp_init(void)
     if (!prepare_added)
         loop_add_prepare(wm.loop, prepare, NULL);
     prepare_added = true;
-    log_info("compositor: %s (%s textures)", comp.renderer,
-             comp.use_pixmap ? "zero-copy pixmap" : "shm copy");
+    log_info("compositor: %s (%s textures, %s)", comp.renderer,
+             comp.use_pixmap ? "zero-copy pixmap" : "shm copy", comp.xdpy ? "Xlib" : "XCB");
     return true;
 }
 
@@ -2458,13 +2549,8 @@ void comp_fini(void)
         fbo_free(&comp.mask);
         fbo_free(&comp.snap_mask);
         fbo_free(&comp.glow_d);
-        eglMakeCurrent(comp.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        if (comp.surf)
-            eglDestroySurface(comp.dpy, comp.surf);
-        if (comp.ctx)
-            eglDestroyContext(comp.dpy, comp.ctx);
-        eglTerminate(comp.dpy);
     }
+    egl_close();
     if (wm.conn && !xcb_connection_has_error(wm.conn)) {
         if (comp.redirected)
             xcb_composite_unredirect_subwindows(wm.conn, wm.root,
@@ -2507,6 +2593,7 @@ void comp_dump(struct json_writer *w)
     jw_key(w, "redirected"); jw_bool(w, comp.redirected);
     jw_key(w, "backend"); jw_str(w, !comp.active ? NULL : comp.use_pixmap ? "pixmap" : "copy");
     jw_key(w, "renderer"); jw_str(w, comp.active ? comp.renderer : NULL);
+    jw_key(w, "platform"); jw_str(w, !comp.active ? NULL : comp.xdpy ? "xlib" : "xcb");
     jw_key(w, "frames"); jw_int(w, (int64_t)comp.frames);
     jw_key(w, "paused"); jw_bool(w, comp_paused);
     jw_key(w, "last_ms"); jw_num(w, comp.last_ms);

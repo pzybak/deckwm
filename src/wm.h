@@ -54,6 +54,7 @@ struct wm {
 
     struct config *config;
     const char *config_path;    /* from -c, or NULL to search */
+    const char *display_name;   /* from -d, or NULL for $DISPLAY */
     xcb_timestamp_t last_time;  /* latest server time seen in an event */
 };
 

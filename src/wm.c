@@ -1679,6 +1679,7 @@ int wm_init(const char *display, const char *config_path, int restore_fd)
     list_init(&wm.scratchpad);
     list_init(&wm.outputs);
     wm.config_path = config_path;
+    wm.display_name = display;
     int screen_num;
     wm.conn = xcb_connect(display, &screen_num);
     if (xcb_connection_has_error(wm.conn)) {

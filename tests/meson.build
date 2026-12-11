@@ -84,6 +84,7 @@ if get_option('integration_tests') and xvfb.found()
     'restart',
     'outputs',
     'compositor',
+    'egl_platform',
     'status',
     'bar',
     'effects',
